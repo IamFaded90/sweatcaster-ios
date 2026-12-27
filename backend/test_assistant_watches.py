@@ -10,6 +10,20 @@ def record(kind="website", target="https://example.com/news"):
     return dict(id=str(uuid4()), owner=str(uuid4()), kind=kind, target=target, enabled=True)
 
 
+def test_late_recovery_never_restarts_paused_or_removed_watch(tmp_path):
+    service = AssistantWatches(tmp_path, None)
+    watch = record()
+    recovery = dict(watch, createOnly=True)
+    service.put(watch["id"], recovery)
+    service.put(watch["id"], dict(watch, enabled=False))
+    service.put(watch["id"], recovery)
+    assert not service.snapshot()["watches"][0]["enabled"]
+    service.remove(watch["id"])
+    with pytest.raises(WatchError):
+        service.put(watch["id"], recovery)
+    assert not service.snapshot()["watches"]
+
+
 def test_baseline_change_restart_and_failed_fetch(tmp_path):
     now, content = [1800000000.0], ["first"]
     service = AssistantWatches(tmp_path, None, fetch=lambda _: content[0], clock=lambda: now[0])

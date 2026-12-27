@@ -21,8 +21,8 @@ import UniformTypeIdentifiers
         Form {
             Section("Sikkerhedskopi") {
                 MusePanel("Hvad kommer med?", icon: "archivebox") {
-                    FadedDetailText("Chats, noter, bots, Code Bot-faner, indstillinger, videojob i kø og modelvalg.")
-                    FadedDetailText("Privat studie, nøgler og hentede modeller er udeladt.")
+                    FadedDetailText("Chats, noter, bots, Code Bot-faner med seneste gendannelseskopi, indstillinger, videojob i kø og modelvalg.")
+                    FadedDetailText("Privat studie, nøgler, hentede modeller, Pages, projekter, spilgemninger, agentopgaver og færdige mediefiler er ikke med.")
                 }
                 FadedDetailText("Gem kopien sikkert. Den indeholder personlige data og evt. videojobbenes PC-adresser.")
                 FadedPrimaryButton(creatingBackup ? "Opretter backup…" : "Opret backup", icon: "square.and.arrow.up") {

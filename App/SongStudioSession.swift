@@ -105,6 +105,7 @@ import SwiftUI
         SongReferenceAudio.discardPhoneCopy(phoneMusicURL)
         phoneMusicURL = nil; phoneMusicName = ""; phoneMusicSeconds = nil
         importedLyrics = nil
+        draft.isolatedVocal = nil
         draft.source = nil; sourceName = ""
     }
     func clearPhoneVoice() {
@@ -156,12 +157,36 @@ import SwiftUI
 
     func acceptPCCatalog(_ updated: SongStudioCatalog, from api: LiveAPI) {
         guard connectionID == api.queueTargetID else { return }
+        recordSongCompletions(updated.jobs, server: api.queueTargetID)
         catalog = updated; lastPCUpdate = .now; pcStatusUnavailable = false
         if let pending = pendingPCSubmission, updated.jobs.contains(where: { $0.id == pending.receipt.id }) {
             if draft.id == pending.receipt.id { previous = pending.draft }
             acknowledge(pending)
             notice = nil
         }
+    }
+
+    /// Only submissions acknowledged on this device are eligible. First
+    /// catalog reads, old songs, failures and another PC's jobs stay silent.
+    private func recordSongCompletions(_ jobs: [SongJob], server: String) {
+        let defaults = UserDefaults.standard
+        let key = AppStorageKeys.notificationsActive("song", server: server)
+        let before = defaults.stringArray(forKey: key) ?? []
+        var tracked = before
+        if let id = pendingPCSubmission?.receipt.id, jobs.contains(where: { $0.id == id }),
+           !tracked.contains(id.uuidString) {
+            tracked.append(id.uuidString)
+        }
+        for job in jobs where job.finished && tracked.contains(job.id.uuidString) {
+            tracked.removeAll { $0 == job.id.uuidString }
+            guard job.state == "completed" else { continue }
+            let id = job.id.uuidString
+            Task { @MainActor in
+                await JobNotifications.shared.completed(kind: "song", server: server, id: id,
+                                                        title: "Din sang er klar på PC’en")
+            }
+        }
+        if tracked != before { defaults.set(Array(tracked.suffix(100)), forKey: key) }
     }
 
     func fetchPCCatalog(_ api: LiveAPI, recheckUnavailable: Bool = false) async throws -> SongStudioCatalog {
@@ -224,6 +249,10 @@ import SwiftUI
     /// Retry this exact payload and ID after an uncertain response. The PC stores
     /// a single job per ID and returns its existing receipt on a repeated request.
     func submitPCSong(_ input: SongDraft, to api: LiveAPI) async {
+        if input.usesIsolatedVocal && catalog?.isolatedVocal != true {
+            notice = "Opdatér PC-delen, før du bruger din egen vokal. Kladden er bevaret."
+            return
+        }
         if input.keepsBacking && catalog?.backingVocalRemix != true {
             notice = "PC’en mangler vokaladskillelse til din musik. Opdatér PC-delen, eller vælg iPhone."
             return

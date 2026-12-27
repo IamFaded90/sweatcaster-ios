@@ -11,6 +11,39 @@ import UniformTypeIdentifiers
     @Published private(set) var recording = false
     @Published var notice: String?
     private var scratch: [URL] = []
+    private var musicID = UUID()
+
+    var chatMusic: GamingClip.ChatMusic? {
+        guard let file = mix.music else { return nil }
+        return .init(id: musicID, ext: file.pathExtension.isEmpty ? "audio" : file.pathExtension,
+                     title: String(title.prefix(240)), start: mix.musicStart, length: mix.musicLength,
+                     volume: mix.musicVolume, fade: mix.fadeSeconds, duration: seconds)
+    }
+
+    func restoreMusic(_ clip: GamingClip) {
+        guard mix.music == nil, !busy, let saved = clip.chatMusic else { return }
+        guard saved.valid else { notice = "Vælg musikken igen."; return }
+        let url = GamingClipStorage.shared.folder(clip).appendingPathComponent(saved.fileName)
+        guard FileManager.default.fileExists(atPath: url.path) else {
+            notice = "Lydfilen til den gemte plan mangler. Vælg musikken igen."
+            return
+        }
+        musicID = saved.id
+        title = saved.title
+        seconds = saved.duration
+        mix.music = url
+        mix.musicStart = saved.start
+        mix.musicLength = saved.length
+        mix.musicVolume = saved.volume
+        mix.fadeSeconds = saved.fade
+        if let plan = clip.chatPlan { mix.gameVolume = Float(plan.gameVolume) }
+    }
+    func removeMusic() {
+        stopPreview()
+        mix.music = nil
+        title = "Ingen musik valgt"
+        seconds = 0
+    }
     private var player: AVAudioPlayer?
     private var previewEnd: Task<Void, Never>?
     private var recorder: AVAudioRecorder?
@@ -42,7 +75,7 @@ import UniformTypeIdentifiers
         let length = try await track.load(.timeRange).duration.seconds
         guard length.isFinite, length > 0 else { throw GamingClipError.invalidAudio }
         if voice { mix.voice = file; voiceTitle = title }
-        else { mix.music = file; seconds = length; mix.musicStart = 0; mix.musicLength = min(30, length); self.title = title }
+        else { musicID = UUID(); mix.music = file; seconds = length; mix.musicStart = 0; mix.musicLength = min(30, length); self.title = title }
     }
     func stopPreview() { previewEnd?.cancel(); player?.stop(); player = nil }
     func preview() {
@@ -116,7 +149,7 @@ struct GamingSoundtrackView: View {
                 Slider(value: $audio.mix.musicLength, in: 0.1...max(0.11, audio.seconds - audio.mix.musicStart))
                 HStack {
                     Button("Hør uddrag", systemImage: "play.fill") { audio.preview() }
-                    Button("Fjern musik", role: .destructive) { audio.stopPreview(); audio.mix.music = nil }
+                    Button("Fjern musik", role: .destructive) { audio.removeMusic() }
                 }
                 Text("Musik · \(Int(audio.mix.musicVolume * 100)) %").font(.caption)
                 Slider(value: $audio.mix.musicVolume, in: 0...1)

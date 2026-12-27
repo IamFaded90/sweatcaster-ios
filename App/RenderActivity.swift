@@ -144,7 +144,9 @@ private struct SurfaceWork: Equatable {
         if model.connected, pairing != nil, session.connectionID == (model.api as? LiveAPI)?.queueTargetID,
            !session.pcStatusUnavailable, let stamp = session.lastPCUpdate,
            LiveObservation.fresh(stamp, at: .now), let job = session.catalog?.jobs.first(where: { !$0.finished }) {
-            return SurfaceWork(.song, job.progressTitle, observedAt: stamp, paired: true, foregroundOnly: false, songJobID: job.id)
+            // Only the engine's rendering stage confirms that generation has begun.
+            let phase = job.progressStep == 2 ? "Laver sang" : job.progressTitle
+            return SurfaceWork(.song, phase, observedAt: stamp, paired: true, foregroundOnly: false, songJobID: job.id)
         }
 
         // Never put task text, names, tool inputs or model identifiers in the activity.
@@ -312,12 +314,12 @@ private struct SurfaceWork: Equatable {
             if enabled, key == nil, activity.content.state.surface == .song,
                let id = activity.content.state.songJobID,
                confirmedSong(id, source: activity.attributes.pairingKey, current: pairingKey) {
-                var result = activity.content.state
-                result.phase = "Sangen er klar"
-                result.progress = 1
-                result.progressIsKnown = true
-                result.isRunning = false
-                result.lastUpdatedAt = .now
+                // Build a fresh snapshot. ContentState.phase and progress are immutable.
+                let result = RenderActivityAttributes.ContentState(
+                    progress: 1, phase: "Klar", progressIsKnown: true, isRunning: false,
+                    lastUpdatedAt: .now, surface: .song, songJobID: id,
+                    portraitJPEG: activity.content.state.portraitJPEG
+                )
                 await activity.end(ActivityContent(state: result, staleDate: nil),
                                    dismissalPolicy: .after(.now.addingTimeInterval(90)))
                 continue

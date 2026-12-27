@@ -145,11 +145,11 @@ final class SongStudioTests: XCTestCase {
     }
 
     func testComparisonKeepsPositionWithinTheExcerptAndRejectsInvalidTimes() {
-        XCTAssertEqual(SongComparison.position(current: 47, offset: 30, seconds: 30), 17)
-        XCTAssertEqual(SongComparison.position(current: 0, offset: 30, seconds: 30), 0)
-        XCTAssertLessThan(SongComparison.position(current: 100, offset: 0, seconds: 30), 30)
-        XCTAssertEqual(SongComparison.position(current: .infinity, offset: 0, seconds: 30), 0)
-        XCTAssertEqual(SongComparison.position(current: 10, offset: .nan, seconds: 30), 0)
+        XCTAssertEqual(MusicMixTimeline.offset(current: 47, previousStart: 30, previousRate: 1, excerptDuration: 30, nextRate: 1), 17)
+        XCTAssertEqual(MusicMixTimeline.offset(current: 0, previousStart: 30, previousRate: 1, excerptDuration: 30, nextRate: 1), 0)
+        XCTAssertLessThan(MusicMixTimeline.offset(current: 100, previousStart: 0, previousRate: 1, excerptDuration: 30, nextRate: 1), 30)
+        XCTAssertEqual(MusicMixTimeline.offset(current: .infinity, previousStart: 0, previousRate: 1, excerptDuration: 30, nextRate: 1), 0)
+        XCTAssertEqual(MusicMixTimeline.offset(current: 10, previousStart: .nan, previousRate: 1, excerptDuration: 30, nextRate: 1), 0)
     }
     func testSongTextSkipsOversizedChatModelAndOnlyUsesReadyChoices() {
         let models: [SongTextPreparation.Model] = [.init(id: "9b", minimumMiB: 6_000),

@@ -1,3 +1,4 @@
+import CastBrowserFeature
 // Bot profile, local voice previews and a private chat entry point.
 
 import Foundation
@@ -177,7 +178,7 @@ import SwiftUI
 
     private func profileShortcuts(_ bot: VillageBot, roster: [VillageBot]) -> some View {
         HStack(spacing: 10) {
-            FadedPrimaryButton("Chat", icon: "bubble.left") {
+            FadedPrimaryButton("Chat", icon: FadedActionSymbol.chat) {
                 speechBox.stop()
                 if bot.id == VillageBot.lumiID,
                    UserDefaults.standard.string(forKey: "agent-chat.source." + bot.id.uuidString.lowercased()) == "PC",

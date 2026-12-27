@@ -589,3 +589,78 @@ def test_queue_explains_unavailable_engine_and_busy_pc(tmp_path):
     assert "andre opgaver" in store.load(key)["notice"]
     assert store.load(key)["state"] == "queued"
     assert engine.calls == []
+
+
+@pytest.mark.parametrize("key, expected, signature", [("Am", "A minor", "6/8"), ("Bb", "Bb major", "4/4")])
+def test_pc_structured_music_settings_on_both_transports(tmp_path, key, expected, signature):
+    class Capture(SongEngine):
+        def _json(self, route, **kwargs):
+            self.sent = kwargs
+            return {"task_id": "settings"}
+    engine = Capture()
+    source = tmp_path / "source.wav"
+    source.write_bytes(audio())
+    for reference in (None, source):
+        engine.submit(draft(prompt="Test", bpm=125, musicalKey=key, timeSignature=signature,
+                            language="en", seconds=43), source=reference)
+        payload = engine.sent["data" if reference else "body"]
+        assert payload["prompt"] == "Test"
+        assert int(payload["bpm"]) == 125 and payload["key_scale"] == expected
+        assert payload["time_signature"] == signature[0] and payload["vocal_language"] == "en"
+        assert float(payload["audio_duration"]) == 43
+
+
+@pytest.mark.parametrize("invalid", [
+    {"bpm": True}, {"bpm": 241}, {"bpm": 39}, {"timeSignature": "17/3"},
+    {"musicalKey": "H"}, {"isolatedVocal": True}, {"isolatedVocal": "false"},
+])
+def test_invalid_pc_settings_fail_before_enqueue(tmp_path, invalid):
+    store = SongStudio(tmp_path, engine=Engine())
+    with pytest.raises(SongStudioError):
+        store.submit(str(uuid4()), draft(**invalid))
+    assert not store.list()["jobs"]
+
+
+def test_isolated_take_survives_restart_and_actual_mix_without_separator(tmp_path, monkeypatch):
+    # A short DC test pulse on a silent backing. No model or real recording.
+    import shutil
+    if not shutil.which("ffmpeg"):
+        pytest.skip("This integration check needs FFmpeg")
+    class SilentBacking(Engine):
+        def submit(self, project, source, voice):
+            assert project["instrumental"] and project["lyrics"] == "" and voice is None
+            assert source.is_file() and project["bpm"] == 109
+            return super().submit(project, source, voice)
+        def download(self, path, destination):
+            Path(destination).write_bytes(silence)
+    def fixture(signal):
+        buf = BytesIO()
+        with wave.open(buf, "wb") as stream:
+            stream.setparams((1, 2, 24000, 0, "NONE", ""))
+            stream.writeframes(bytes(48000) + signal * 2400 + bytes(480000 - 48000 - 4800))
+        return buf.getvalue()
+    silence = fixture(bytes(2))
+    take = fixture(b"\x00\x20")
+    engine = SilentBacking()
+    store = SongStudio(tmp_path, engine=engine)
+    key = str(uuid4())
+    body = draft(mode="remix", seconds=10, lyricsChoice="original", instrumental=False,
+                 preserveRecordedVocal=True, isolatedVocal=True, bpm=109,
+                 source=base64.b64encode(silence).decode())
+    with pytest.raises(SongStudioError, match="lydløs"):
+        store.submit(key, body)
+    body["source"] = base64.b64encode(take).decode()
+    monkeypatch.setattr(store.remix, "available", lambda: False)
+    store.submit(key, body)
+    store = SongStudio(tmp_path, engine=engine)
+    monkeypatch.setattr(store.remix, "prepare", lambda *args: pytest.fail("unexpected separation"))
+    assert store.work_once()
+    assert store.load(key)["state"] == "completed", store.load(key)["notice"]
+    assert (store.folder(key) / "source.wav").read_bytes() == take
+    with wave.open(str(store.folder(key) / "song.wav"), "rb") as result:
+        rate = result.getframerate()
+        assert result.getnframes() == rate * 10
+        assert not any(result.readframes(rate // 2))
+        result.setpos(round(rate * 1.05))
+        assert int.from_bytes(result.readframes(1)[:2], "little", signed=True) > 4000
+    assert store.submit(key, body)["state"] == "completed" and len(engine.calls) == 1

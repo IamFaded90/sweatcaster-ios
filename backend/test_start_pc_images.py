@@ -141,7 +141,15 @@ def test_installer_preserves_batch_and_stages_only_its_existing_hook(tmp_path):
     batch_contents = b'"%PY%" "%~dp0scripts\\start_pc_images.py" "F:\\FadedAI\\ComfyUI"\r\n'
     batch.write_bytes(batch_contents)
     plan = stage_image_launcher(tmp_path)
-    assert list(plan) == [launcher]
+    assert list(plan) == [launcher, launcher.with_name("start_animatediff.ps1")]
+    assert b"8190" in plan[launcher.with_name("start_animatediff.ps1")][1]
     assert plan[launcher][0] == b"old launcher" and b"--check" in plan[launcher][1]
     assert launcher.read_bytes() == b"old launcher"
     assert batch.read_bytes() == batch_contents
+
+
+def test_animation_check_does_not_launch(tmp_path, monkeypatch):
+    (tmp_path / "FadedBot-media").mkdir()
+    monkeypatch.setattr(startup.subprocess, "Popen", fail)
+    startup.start_animation(tmp_path / "ComfyUI", check=True)
+    startup.start_animation(tmp_path / "other" / "ComfyUI")

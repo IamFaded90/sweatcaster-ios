@@ -77,14 +77,41 @@ def _edit_mask(value, reference):
         raise ApiError(422, "INVALID_INPUT", "Markeringen passer ikke til referencefotoet. Prøv at tegne den igen.") from exc
 
 
-def _remove_private_image_files(files):
-    root = Path(os.environ.get("FADEDAI_COMFY_TEMP_DIR", "F:/FadedAI/ComfyUI/temp")).resolve()
+def _private_root():
+    return Path(os.environ.get("FADEDAI_COMFY_TEMP_DIR", "F:/FadedAI/ComfyUI/temp")).resolve(strict=True)
+
+
+def verify_private_upload(name):
+    """Refuse to start a graph when the upload cannot be tracked on this PC."""
+    import stat
+    try:
+        if not re.fullmatch(r"fadedai-private-[a-f0-9]{32}\.png", name):
+            raise ValueError
+        if not stat.S_ISREG((_private_root() / name).lstat().st_mode):
+            raise ValueError
+    except (ValueError, OSError, RuntimeError) as exc:
+        raise ApiError(503, "NOT_READY", "PC’en kan ikke kontrollere den private reference. Kontrollér ComfyUI-mappen.") from exc
+
+
+def _remove_private_image_files(files, *, strict=True):
+    import stat
+    failed = False
     for name in files:
-        if not re.fullmatch(r"(?:fadedai-private-[a-f0-9]{32}|ComfyUI_temp_[A-Za-z0-9_]{1,80})\.png", name):
+        if not isinstance(name, str) or not re.fullmatch(r"(?:fadedai-private-[a-f0-9]{32}|ComfyUI_temp_[A-Za-z0-9_]{1,80})\.png", name):
+            failed = True
             continue
-        path = root / name
         try:
-            if path.is_file() and not path.is_symlink():
+            path = _private_root() / name
+            try:
+                if not stat.S_ISREG(path.lstat().st_mode):
+                    failed = True
+                    continue
                 path.unlink()
-        except OSError:
-            pass
+                path.lstat()  # Confirm absence; permission errors must not count as deletion.
+                failed = True
+            except FileNotFoundError:
+                continue
+        except (OSError, RuntimeError):
+            failed = True
+    if failed and strict:
+        raise ApiError(503, "NOT_READY", "PC’en kunne ikke bekræfte sletning af alle private billedfiler. Kontrollér ComfyUI-mappen.")

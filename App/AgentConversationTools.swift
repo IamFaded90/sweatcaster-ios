@@ -399,6 +399,7 @@ enum AgentLocalTool {
         """
 
     static func asksAboutOwnCalendar(_ text: String) -> Bool {
+        guard !AgentToolDiscovery.asksAboutCalendarTools(text) else { return false }
         let pattern = #"\b(?:min kalender|mine (?:aftaler|møder)|(?:aftaler|møder) har jeg|my (?:calendar|appointments|meetings|schedule)|(?:meetings|appointments) do I have)\b"#
         return text.range(of: pattern, options: [.regularExpression, .caseInsensitive]) != nil
     }

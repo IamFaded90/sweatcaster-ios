@@ -327,7 +327,7 @@ struct GamingClipsView: View {
             .padding(.horizontal, 12)
             if let file = GamingClipStorage.shared.subtitleURL(clip), FileManager.default.fileExists(atPath: file.path) {
                 ShareLink(item: file) {
-                    Label("Del undertekster · SRT", systemImage: "captions.bubble")
+                    Label("Del originale undertekster · SRT", systemImage: "captions.bubble")
                         .font(.subheadline.weight(.semibold)).frame(minHeight: 44)
                 }.padding(.horizontal, 12)
             }
@@ -572,6 +572,46 @@ private struct ClipThumbnail: View {
     }
 }
 
+/// Uses the same local multi-chunk Whisper engine as the audio journal.
+/// The temporary audio is never inserted into the journal's index.
+private struct GamingEditorTranscriber: VideoTranscriptionProvider {
+    func transcribeVideo(input: VideoTranscriptionInput) async throws -> VideoTranscriptionResult {
+        let locale = input.preferredLocale ?? "da-DK"
+        let recording = AudioTranscript.Recording(title: "Klip")
+        guard case let .fileURL(file) = input.source, file.isFileURL else { throw GamingClipError.invalidVideo }
+        let audio = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".m4a")
+        defer {
+            try? FileManager.default.removeItem(at: audio)
+            try? FileManager.default.removeItem(at: AudioJournalNative.audio(recording.id))
+        }
+        let asset = AVURLAsset(url: file)
+        guard !(try await asset.loadTracks(withMediaType: .audio)).isEmpty,
+              let export = AVAssetExportSession(asset: asset, presetName: AVAssetExportPresetAppleM4A)
+        else { throw GamingClipError.invalidAudio }
+        try await export.export(to: audio, as: .m4a)
+        try Task.checkCancellation()
+        try await AudioJournalNative.importFile(audio, id: recording.id)
+        let result = try await Self.captions(recording, locale: locale)
+        try Task.checkCancellation()
+        let segments = result.segments.compactMap { cue -> TranscriptionSegment? in
+            let text = cue.text.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !text.isEmpty, cue.start.isFinite, cue.end.isFinite, cue.start >= 0, cue.end > cue.start else { return nil }
+            return TranscriptionSegment(id: cue.id, startTime: cue.start, endTime: cue.end, text: text)
+        }
+        guard !segments.isEmpty else { throw GamingAssistantClip.Failure.noSpeech }
+        return VideoTranscriptionResult(segments: segments)
+    }
+
+    @MainActor private static func captions(_ recording: AudioTranscript.Recording, locale: String) async throws -> AudioTranscript.Recording {
+        guard AgentWhisper.availableModels(for: locale).contains(where: { $0 != .danish }) else {
+            throw GamingAssistantClip.Failure.noCaptionModel
+        }
+        return try await AudioJournalNative.transcribe(recording, locale: locale, requireTiming: true) { _ in
+            try Task.checkCancellation()
+        }
+    }
+}
+
 struct GamingClipEditor: View {
     let clip: GamingClip
     @Environment(\.fadedPalette) private var palette
@@ -579,30 +619,86 @@ struct GamingClipEditor: View {
     @ObservedObject private var library = GamingClipLibrary.shared
     @State private var share: ClipShareFile?
     @State private var saveFailure: String?
+    @State private var splitPosition: Double?
+    @State private var exportSource: URL?
+    @State private var preparing = false
     var body: some View {
         VideoEditorView(clip.title, sourceVideoURL: GamingClipStorage.shared.original(clip), editingConfiguration: GamingClipStorage.shared.configuration(clip),
-                        configuration: .init(tools: ToolEnum.all.filter { $0 != .transcript }.map { .enabled($0) }), onSavedVideo: { result in
+                        configuration: .init(transcription: .init(provider: GamingEditorTranscriber(), preferredLocale: "da-DK")), onSavedVideo: { result in
             Task {
                 await library.save(result, for: clip.id)
                 if library.notice?.hasPrefix("Redigeringen kunne ikke") == true { saveFailure = library.notice }
             }
-        }, onDismissed: { dismiss() }, onExportedVideoURL: { url in share = ClipShareFile(url: url) },
+        }, onDismissed: { dismiss() }, onExportedVideoURL: { url in exportSource = url },
         onEditingConfigurationChanged: { configuration in
             // Plan 11 (05B): ægte kladde-autosave fra editoren. Gemmer kun
             // en ugemt kladde; den renderede gemning er fortsat onSavedVideo.
             Task { await library.saveDraft(configuration, for: clip) }
         })
+            .onSplitOriginal { splitPosition = $0 }
+            .confirmationDialog("Del originalen ved markøren?", isPresented: Binding(
+                get: { splitPosition != nil }, set: { if !$0 { splitPosition = nil } }
+            ), titleVisibility: .visible, presenting: splitPosition) { position in
+                Button("Opret to klip ved " + String(format: "%.2f sek.", position)) {
+                    preparing = true
+                    Task {
+                        defer { preparing = false }
+                        do {
+                            _ = try await GamingClipStorage.shared.splitOriginal(clip, at: position)
+                            await library.refresh()
+                            library.notice = "Begge dele er gemt i Dine klip."
+                            dismiss()
+                        } catch { saveFailure = error.localizedDescription }
+                    }
+                }
+                Button("Annuller", role: .cancel) {}
+            } message: { _ in
+                Text("Originalen og dine redigeringer bevares. Begge nye klip starter uden effekter. Lad mindst 0,1 sek. være på hver side.")
+            }
+            .confirmationDialog("Vælg filformat", isPresented: Binding(
+                get: { exportSource != nil }, set: { if !$0 { exportSource = nil } }
+            ), titleVisibility: .visible, presenting: exportSource) { url in
+                Button("MP4") { prepareShare(url, type: .mp4) }
+                Button("MOV") { prepareShare(url, type: .mov) }
+                Button("Annuller", role: .cancel) {}
+            }
             .tint(palette.cyan)
-            .overlay { if library.working { ProgressView("Gemmer projekt …").padding(24).background(.regularMaterial, in: RoundedRectangle(cornerRadius: 20)) } }
-            .disabled(library.working).interactiveDismissDisabled(library.working)
-            .sheet(item: $share) { file in ClipShareSheet(url: file.url) }
+            .overlay { if library.working || preparing { ProgressView("Gemmer projekt …").padding(24).background(.regularMaterial, in: RoundedRectangle(cornerRadius: 20)) } }
+            .disabled(library.working || preparing).interactiveDismissDisabled(library.working || preparing)
+            .sheet(item: $share) { file in
+                ClipShareSheet(url: file.url).onDisappear {
+                    if file.temporary { try? FileManager.default.removeItem(at: file.url) }
+                }
+            }
             .alert("Kunne ikke gemme", isPresented: Binding(get: { saveFailure != nil }, set: { if !$0 { saveFailure = nil } })) {
                 Button("OK", role: .cancel) { saveFailure = nil }
             } message: { Text(saveFailure ?? "") }
     }
+
+    private func prepareShare(_ url: URL, type: AVFileType) {
+        let ext = type == .mov ? "mov" : "mp4"
+        if url.pathExtension.lowercased() == ext { share = ClipShareFile(url: url); return }
+        preparing = true
+        Task {
+            defer { preparing = false }
+            let target = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + "." + ext)
+            do {
+                guard let session = AVAssetExportSession(asset: AVURLAsset(url: url), presetName: AVAssetExportPresetPassthrough),
+                      session.supportedFileTypes.contains(type) else { throw GamingClipError.exportFailed }
+                try await session.export(to: target, as: type)
+                guard !(try await AVURLAsset(url: target).loadTracks(withMediaType: .video)).isEmpty else {
+                    throw GamingClipError.exportFailed
+                }
+                share = ClipShareFile(url: target, temporary: true)
+            } catch {
+                try? FileManager.default.removeItem(at: target)
+                saveFailure = error.localizedDescription
+            }
+        }
+    }
 }
 
-private struct ClipShareFile: Identifiable { let id = UUID(); let url: URL }
+private struct ClipShareFile: Identifiable { let id = UUID(); let url: URL; var temporary = false }
 private struct ClipShareSheet: UIViewControllerRepresentable {
     let url: URL
     func makeUIViewController(context: Context) -> UIActivityViewController { UIActivityViewController(activityItems: [url], applicationActivities: nil) }

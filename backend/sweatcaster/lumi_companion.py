@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 from io import BytesIO
+from contextlib import contextmanager, closing
+import sqlite3
 import json
 import os
 from pathlib import Path
@@ -18,7 +20,7 @@ from fastapi import APIRouter, Body, Depends, FastAPI, Request, Response
 from starlette.concurrency import run_in_threadpool
 
 from sweatcaster.dto import ApiError
-from sweatcaster.lumi_media_inputs import MAX_REFERENCE, normalize_reference, _edit_mask, _remove_private_image_files, discard_image_later
+from sweatcaster.lumi_media_inputs import MAX_REFERENCE, normalize_reference, _edit_mask, _remove_private_image_files, discard_image_later, verify_private_upload
 from sweatcaster.lumi_dialogue import dialogue_reply, model_reply, reply_request
 from sweatcaster.lumi_recall import recall_reply
 from sweatcaster.lumi_units import conversion_reply
@@ -258,6 +260,8 @@ def image(prompt: str, *, reference=None, client: requests.Session | None = None
             name = f"{prefix}-{uuid4().hex}.png"
             temporary_files.append(name)
             _temp_upload(client, name, reference)
+            if private:
+                verify_private_upload(name)
             graph["8"] = {"class_type": "LoadImage", "inputs": {"image": name + " [temp]"}}
             graph["4"] = {"class_type": "VAEEncode", "inputs": {"pixels": ["8", 0], "vae": ["1", 2]}}
             graph["5"]["inputs"]["denoise"] = 0.55 if strength is None else strength
@@ -265,6 +269,8 @@ def image(prompt: str, *, reference=None, client: requests.Session | None = None
                 name = f"{prefix}-{uuid4().hex}.png"
                 temporary_files.append(name)
                 _temp_upload(client, name, mask)
+                if private:
+                    verify_private_upload(name)
                 graph["9"] = {"class_type": "LoadImageMask", "inputs": {"image": name + " [temp]", "channel": "red"}}
                 # Prepare the marked region as an inpaint latent instead of encoding
                 # the original clothes into the region that should be repainted.
@@ -290,6 +296,8 @@ def image(prompt: str, *, reference=None, client: requests.Session | None = None
                 other = f"fadedai-private-{uuid4().hex}.png"
                 temporary_files.append(other)
                 _temp_upload(client, other, second_reference)
+                if private:
+                    verify_private_upload(other)
                 prompt = ("Use both references as directed. Preserve each subject's distinct features. " + prompt
                           if pair_mode == "references" else
                           "One continuous scene, both fictional adults interacting in the same space, a single background. "
@@ -339,13 +347,18 @@ def image(prompt: str, *, reference=None, client: requests.Session | None = None
     except (requests.RequestException, KeyError, TypeError, ValueError) as exc:
         raise ApiError(503, "NOT_READY", "ComfyUI svarer ikke på PC'en.") from exc
     finally:
+        cleanup_error = None
         if private and (finished or not submitted):
-            _remove_private_image_files(temporary_files)
-            if finished:
-                try:
-                    client.post(COMFY + "/history", json={"delete": [prompt_id]}, timeout=(2, 3), allow_redirects=False)
-                except requests.RequestException:
-                    pass
+            try:
+                _remove_private_image_files(temporary_files)
+                if finished:
+                    receipt = client.post(COMFY + "/history", json={"delete": [prompt_id]}, timeout=(2, 3), allow_redirects=False)
+                    receipt.raise_for_status()
+            except (ApiError, requests.RequestException) as exc:
+                from sweatcaster.lumi_video_files import discard_prompt
+                cleanup_error = exc
+                discard_prompt(client, _client, COMFY, prompt_id if finished else None, True,
+                               lambda _: _remove_private_image_files(temporary_files))
         elif private and submitted:
             discard_image_later(client, _client, COMFY, prompt_id, temporary_files, _remove_private_image_files)
         if submitted:
@@ -356,6 +369,8 @@ def image(prompt: str, *, reference=None, client: requests.Session | None = None
                 pass
         if owned:
             client.close()
+        if cleanup_error is not None:
+            raise ApiError(503, "NOT_READY", "Oprydning af private billeder på PC’en kunne ikke bekræftes. Kontrollér ComfyUI-mappen.") from cleanup_error
 
 
 def video(prompt: str, *, client: requests.Session | None = None, timeout: float = 1200,
@@ -457,7 +472,7 @@ def video(prompt: str, *, client: requests.Session | None = None, timeout: float
         raise ApiError(503, "NOT_READY", "Lumis videomotor svarer ikke på PC'en.") from exc
     finally:
         if reference_name is not None:
-            _remove_private_image_files([reference_name])
+            _remove_private_image_files([reference_name], strict=False)
         if discard:
             discard_render(client, _client, COMFY, VIDEO_OUTPUT_FOLDER, output_id, prompt_id, finished)
         try:
@@ -490,6 +505,8 @@ def _render_video(job_id: str, prompt: str, reference: bytes | None = None, priv
             payload = continue_clip(previous, lambda frame: video(prompt, output_id=job_id, reference=frame, private=True,
                 **({"engine": engine} if engine is not None else {})))
         result = {"status": "ready", "data": payload, "removable": True}
+        if not private:
+            result["story_prompt"] = prompt
     except Exception as exc:
         message = str(exc) if isinstance(exc, ApiError) else "Videoen fejlede på PC'en."
         result = {"status": "failed", "message": message}
@@ -513,8 +530,8 @@ def _start_video(prompt: str, reference: bytes | None = None, *, private: bool =
         source = None
         if continue_id is not None:
             parent = _video_jobs.get(continue_id)
-            if not private or not parent or not parent.get("private") or parent.get("status") != "ready":
-                raise ApiError(404, "NOT_FOUND", "Den private video er udløbet. Start en ny fra billedet.")
+            if not parent or parent.get("private") is not private or parent.get("status") != "ready" or parent.get("discard"):
+                raise ApiError(404, "NOT_FOUND", "Videoen er udløbet eller ikke klar. Start en ny fra billedet.")
             source = parent["data"]
             if engine is None:
                 engine = parent.get("engine")
@@ -537,6 +554,23 @@ def _start_reference_video(raw, private):
     prompt = _message(body.get("prompt"), limit=1000)
     reference = normalize_reference(body.get("reference")) if not private or "reference" in body else None
     return _start_video(prompt, reference, private=private, engine=body.get("engine"))
+
+
+@contextmanager
+def _story_db(settings):
+    # The paired bridge owns one public Lumi library. Never use a request-provided path.
+    root = Path(settings.output_root)
+    path = root / "lumi-storyboard.sqlite3"
+    if path.is_symlink():
+        raise ApiError(409, "NOT_READY", "Ugyldigt storyboardlager.")
+    try:
+        with closing(sqlite3.connect(path, timeout=5)) as db, db:
+            db.execute("PRAGMA secure_delete=ON")
+            db.execute("CREATE TABLE IF NOT EXISTS clips (position INTEGER PRIMARY KEY AUTOINCREMENT, "
+                       "id TEXT NOT NULL UNIQUE, prompt TEXT NOT NULL, payload BLOB NOT NULL)")
+            yield db
+    except sqlite3.Error as exc:
+        raise ApiError(503, "NOT_READY", "Storyboardet kunne ikke åbnes eller gemmes på PC’en.") from exc
 
 
 def register_lumi(app: FastAPI, settings, authorize) -> None:
@@ -605,14 +639,60 @@ def register_lumi(app: FastAPI, settings, authorize) -> None:
             raw.extend(chunk)
         return await run_in_threadpool(_start_reference_video, raw, request.url.path.endswith("/private-video"))
 
+    @router.post("/video-continue")
     @router.post("/private-video-continue")
-    def continue_route(bot_id: str, body: dict = Body(...)):
+    def continue_route(bot_id: str, request: Request, body: dict = Body(...)):
         _bot(bot_id)
         try:
             parent = str(UUID(str(body.get("previous"))))
         except ValueError as exc:
-            raise ApiError(422, "INVALID_INPUT", "Vælg den private video, der skal fortsætte.") from exc
-        return _start_video(_message(body.get("prompt"), limit=1000), private=True, continue_id=parent, engine=body.get("engine"))
+            raise ApiError(422, "INVALID_INPUT", "Vælg den video, der skal fortsætte.") from exc
+        return _start_video(_message(body.get("prompt"), limit=1000), private=request.url.path.endswith("/private-video-continue"),
+                            continue_id=parent, engine=body.get("engine"))
+
+    @router.put("/storyboard/{job_id}")
+    def save_story_clip(bot_id: str, job_id: str):
+        _bot(bot_id)
+        # Promote a finished public PC job only. No outbound copies or arbitrary uploads.
+        with _video_lock:
+            job = _video_jobs.get(job_id)
+            if (not job or job.get("private") is not False or job.get("status") != "ready"
+                    or job.get("discard") or not job.get("story_prompt")):
+                raise ApiError(404, "NOT_FOUND", "PC-klippet findes ikke længere.")
+            payload, prompt = job["data"], job["story_prompt"]
+        if len(payload) > 40_000_000 or payload[4:8] != b"ftyp":
+            raise ApiError(422, "INVALID_INPUT", "PC-klippet kunne ikke kontrolleres.")
+        with _story_db(settings) as db:
+            db.execute("BEGIN IMMEDIATE")
+            if not db.execute("SELECT 1 FROM clips WHERE id = ?", (job_id,)).fetchone():
+                count, used = db.execute("SELECT count(*), coalesce(sum(length(payload)),0) FROM clips").fetchone()
+                if count >= 200 or used + len(payload) > 2_000_000_000:
+                    raise ApiError(409, "NOT_READY", "Frigør plads i PC-storyboardet.")
+                db.execute("INSERT INTO clips(id,prompt,payload) VALUES(?,?,?)", (job_id, prompt, payload))
+        return {"ok": True}
+
+    @router.get("/storyboard")
+    def list_story_clips(bot_id: str):
+        _bot(bot_id)
+        with _story_db(settings) as db:
+            return {"clips": [{"id": uid, "prompt": prompt} for uid, prompt in
+                              db.execute("SELECT id,prompt FROM clips ORDER BY position")]}
+
+    @router.get("/storyboard/{job_id}/file")
+    def story_file(bot_id: str, job_id: str):
+        _bot(bot_id)
+        with _story_db(settings) as db:
+            row = db.execute("SELECT payload FROM clips WHERE id = ?", (job_id,)).fetchone()
+        if not row:
+            raise ApiError(404, "NOT_FOUND", "PC-klippet findes ikke længere.")
+        return Response(row[0], media_type="video/mp4", headers={"Cache-Control": "no-store"})
+
+    @router.put("/storyboard/{job_id}/remove")
+    def remove_story_clip(bot_id: str, job_id: str):
+        _bot(bot_id)
+        with _story_db(settings) as db:
+            db.execute("DELETE FROM clips WHERE id = ?", (job_id,))
+        return {"ok": True}
 
     @router.get("/video/{job_id}")
     def video_status(bot_id: str, job_id: str):
@@ -621,7 +701,7 @@ def register_lumi(app: FastAPI, settings, authorize) -> None:
             job = _video_jobs.get(job_id)
             if job is None or job.get("discard"):
                 raise ApiError(404, "NOT_FOUND", "Videojobbet findes ikke.")
-            return {key: value for key, value in job.items() if key not in {"data", "private"}} | {"id": job_id}
+            return {key: value for key, value in job.items() if key not in {"data", "private", "story_prompt"}} | {"id": job_id}
 
     @router.get("/video/{job_id}/file")
     def video_file(bot_id: str, job_id: str):

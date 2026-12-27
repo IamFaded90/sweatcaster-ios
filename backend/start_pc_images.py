@@ -6,6 +6,7 @@ import argparse
 import ctypes
 import errno
 import json
+import os
 import socket
 import subprocess
 import time
@@ -283,10 +284,32 @@ def main(root: Path, *, check=False, wait_seconds=18) -> int:
     return 1
 
 
+def start_animation(root: Path, *, check=False):
+    """Launch the optional isolated provider without delaying the main bridge."""
+    if check or os.name != "nt" or not (root.parent / "FadedBot-media").is_dir():
+        return
+    script = Path(__file__).with_name("start_animatediff.ps1")
+    if not script.is_file():
+        script = script.parent.parent / "tools" / script.name
+    if not script.is_file():
+        print("AnimateDiff: startscript mangler.", flush=True)
+        return
+    shell = Path(os.environ["SystemRoot"]) / "System32/WindowsPowerShell/v1.0/powershell.exe"
+    try:
+        with (root.parent / "FadedBot-media/animation-start.log").open("ab") as log:
+            subprocess.Popen([str(shell), "-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden",
+                              "-ExecutionPolicy", "RemoteSigned", "-File", str(script), "-Root", str(root.parent)],
+                             stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT,
+                             creationflags=subprocess.CREATE_NO_WINDOW)
+    except OSError as exc:
+        print(f"AnimateDiff: {exc}. FadedAI fortsætter.", flush=True)
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("root", type=Path)
     parser.add_argument("--check", action="store_true", help="Kontrollér en eksisterende motor uden at starte noget.")
     parser.add_argument("--wait-seconds", type=int, choices=range(3, 46), default=18, metavar="3..45")
     args = parser.parse_args()
+    start_animation(args.root.resolve(), check=args.check)
     raise SystemExit(main(args.root.resolve(), check=args.check, wait_seconds=args.wait_seconds))

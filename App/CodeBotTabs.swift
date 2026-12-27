@@ -32,7 +32,7 @@ struct CodeBotTab: Codable, Equatable, Identifiable, Sendable {
 
 
 /// Keep one recovery copy beside the installed page, in the same atomic write.
-/// Older arrays already contain id and page. Exports and backups still use CodeBotTab.
+/// Older arrays already contain id and page. Exports use CodeBotTab. Backup includes recovery.
 struct CodeBotInstalledTab: Codable, Equatable, Sendable {
     let id: UUID
     let page: CodeBotTabContent
@@ -326,15 +326,15 @@ struct CodeBotTabDraftRequest: Encodable, Sendable {
             && Set(saved.map(\.id)).count == saved.count
     }
 
-    func tabsForBackup() throws -> [CodeBotTab] {
+    func tabsForBackup() throws -> [CodeBotInstalledTab] {
         guard !loadFailed else { throw Failure.unreadable }
-        return tabs
+        return installed
     }
 
-    func restoreSavedTabs(_ saved: [CodeBotTab]) throws {
+    func restoreSavedTabs(_ saved: [CodeBotInstalledTab]) throws {
         guard !loadFailed else { throw Failure.unreadable }
-        guard Self.valid(saved) else { throw Failure.invalid }
-        try write(saved.map { CodeBotInstalledTab($0) })
+        guard Self.valid(saved.map(\.current)), saved.allSatisfy({ $0.previous?.isValid != false }) else { throw Failure.invalid }
+        try write(saved)
     }
 
     private func write(_ updated: [CodeBotInstalledTab]) throws {
@@ -947,7 +947,7 @@ private struct CodeBotTabPresentation: Identifiable {
             } message: {
                 Text(presentation.savedVersion == nil
                     ? "Denne version gemmes på iPhone og kan åbnes uden PC."
-                    : "Den nuværende version bliver din eneste gendannelseskopi på denne iPhone. Den følger ikke med ved eksport eller backup.")
+                    : "Den nuværende version bliver din eneste gendannelseskopi på denne iPhone. Den følger med i sikkerhedskopien, men ikke ved eksport.")
             }
         }
     }

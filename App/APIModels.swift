@@ -9,6 +9,22 @@ struct ChatRequest: Codable, Sendable {
 struct ChatEvent: Decodable, Sendable, Equatable {
     let type: String
     let content: String
+    var verified: Bool? = nil
+    var tool: String? = nil
+
+    // Never infer a receipt from status or from generated text.
+    var confirmedStep: String? {
+        guard type == "tool_result", verified == true,
+              !content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+              let name = tool, !name.isEmpty else { return nil }
+        switch name {
+        case "web_search": return "Søgte på nettet"
+        case "web_read": return "Læste webside"
+        case "source_read", "read_file": return "Læste dokument"
+        case "list_files": return "Hentede filliste"
+        default: return "Modtog bekræftet værktøjsresultat"
+        }
+    }
 }
 
 enum ChatFailure: Error, Equatable {
@@ -65,7 +81,7 @@ struct ChatSSEParser {
             guard let event = try? JSONDecoder().decode(ChatEvent.self, from: Data(payload.utf8))
             else { throw ChatFailure.interrupted }
             finished = event.type == "done"
-            return ["tool_status", "text", "done"].contains(event.type) ? event : nil
+            return ["tool_status", "tool_result", "text", "done"].contains(event.type) ? event : nil
         }
         if text == "data" || text.hasPrefix("data:") {
             let field = text.dropFirst(5)

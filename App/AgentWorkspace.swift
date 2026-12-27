@@ -286,6 +286,42 @@ struct AgentWorkspace {
         return try JSONDecoder().decode(Snapshot.self, from: bytes)
     }
 
+    /// One instance per agent run. Files share a single atomic JSON journal.
+    /// Overlapping reads share its decode, never a cache across completed calls.
+    actor ReadSession {
+        private let workspace: AgentWorkspace
+        private var inFlight: Task<[File], Error>?
+
+        init(_ workspace: AgentWorkspace) { self.workspace = workspace }
+
+        private func files() async throws -> [File] {
+            if let inFlight { return try await inFlight.value }
+            let loading = Task.detached(priority: .userInitiated) { [workspace] in
+                try workspace.load().files
+            }
+            inFlight = loading
+            defer { inFlight = nil }
+            return try await loading.value
+        }
+
+        func excerpt(owner: UUID, id: UUID) async throws -> String? {
+            try Task.checkCancellation()
+            guard owner == workspace.botID else { throw Failure.invalid }
+            let snapshot = try await files()
+            try Task.checkCancellation()
+            guard let file = snapshot.first(where: { $0.id == id }) else { return nil }
+            // Each selected file is processed independently, off the UI actor.
+            let text = try await Task.detached(priority: .userInitiated) {
+                try Task.checkCancellation()
+                let part = file.text.prefix(10_000)
+                let suffix = part.endIndex < file.text.endIndex ? "\n[Uddrag; resten er ikke læst]" : ""
+                return "Fil \(file.id) · \(file.name)\n" + String(part) + suffix
+            }.value
+            try Task.checkCancellation()
+            return text
+        }
+    }
+
     @discardableResult func edit(_ change: (inout Snapshot) throws -> Void) throws -> Snapshot {
         var snapshot = try load()
         let previous = snapshot

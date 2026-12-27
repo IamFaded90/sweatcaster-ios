@@ -27,6 +27,7 @@ struct OfflineStudio: View {
     @State var studioPage: Page
     @State var imagePrompt: String
     @ObservedObject var studioNvidiaAccount = NvidiaCloudAccount.shared
+    @State var studioCanvas = StudioCanvas.square
     @State var studioImageRoute: StudioImageRoute
     @State var pendingBotID: UUID?
     @FocusState var imagePromptFocused: Bool
@@ -113,6 +114,15 @@ struct OfflineStudio: View {
     @State var answer = ""
     @State var status = ""
     @State var imageURL: URL?
+    @State var studioBatchSize = 1
+    // Session only. Never copy images, prompts, masks or private drafts between models.
+    struct PhoneImageOptions {
+        var format: StudioCanvas = .square
+        var seed: UInt32?
+        var enhance = false
+        var adapter: String?
+    }
+    @State var phoneImageOptions: [String: PhoneImageOptions] = [:]
     @State var imageComparisonSource: StudioImageComparisonSource?
     @State var task: Task<Void, Never>?
     @AppStorage(AppStorageKeys.offlineStudioImageModel) var savedImageModel = "sd_v1.5_f16.ckpt"
@@ -124,6 +134,10 @@ struct OfflineStudio: View {
     @State var generatingImages = false
     @State var galleryFilter: StudioGalleryFilter = .all
     @State var galleryTag = ""
+    @State var galleryQuery = StudioGalleryQuery()
+    @State var galleryFolder = ""
+    @State var galleryFolders: [String] = []
+    @State var galleryFolderDraft = ""
     @State var cachedFilteredHistory: [URL] = []
     @State var cachedGalleryTags: [String] = []
     @State var selectedGalleryImages: Set<URL> = []
@@ -152,6 +166,8 @@ struct OfflineStudio: View {
     @State var studioSeed: UInt32?
     @State var basePhoto: PhotosPickerItem?
     @State var homeReferenceItem: PhotosPickerItem?
+    @State var museSecondPhoto: PhotosPickerItem?
+    @State var museShareOptions = false
     @State var importReferenceFile = false
     @State var loadingHomeReference = false
     @AppStorage("fadedai.studio.customStyles.v1") var customStylesData = Data()
@@ -169,6 +185,10 @@ struct OfflineStudio: View {
     @State var loadingBaseImage = false
     @State var batchImageURLs: [URL] = []
     @State var batchTurnID: UUID?
+    @State var imageStepProgress: Double?
+    @State var imageStepID: UUID?
+    @State var enhanceModel: String?
+    @State var stylePreviewCache: [String: UIImage] = [:]
     @State var upscaleProgress: Double?
     @State var imageCooling = false
     @State var imagePhase = StudioImagePhase.ready
@@ -281,6 +301,8 @@ struct OfflineStudio: View {
     }
 
     func setReferenceImage(_ data: Data?, editingPhoto: StudioEditingPhoto? = nil) {
+        // The regular PC route cannot consume a reference. Keep new photos on device.
+        if data != nil && !privateSession { studioImageRoute = .phone }
         if !generatingImages, activeImageRequest?.maskPhoto != nil {
             activeImageRequest = nil
             imagePhase = .ready
@@ -336,8 +358,11 @@ struct OfflineStudio: View {
         // full nested type here exhausted the Swift runtime stack on iPhone.
         AnyView(studioContent)
             .navigationBarBackButtonHidden(true)
-            .background { FadedBackground(variant: privateSession ? .privateChat : .studio) }
-            .navigationTitle(ephemeralOnly ? (imageOnly ? "Lumi · iPhone" : "Privat chat") : (sessionUnlocked ? studioPage.title : "Privat område"))
+            .background {
+                if palette.theme == .faded && !privateSession && studioPage != .chat { StudioMuseBoard.background.ignoresSafeArea() }
+                else { FadedBackground(variant: privateSession ? .privateChat : .studio) }
+            }
+            .navigationTitle(usesMuseImageBoard ? "" : (ephemeralOnly ? (imageOnly ? "Lumi · iPhone" : "Privat chat") : (sessionUnlocked ? studioPage.title : "Privat område")))
             .navigationBarTitleDisplayMode(.inline)
             .toolbarBackground(.hidden, for: .navigationBar)
             .overlay(alignment: .top) {
@@ -348,6 +373,10 @@ struct OfflineStudio: View {
                             .background(palette.card, in: RoundedRectangle(cornerRadius: 14))
                         .padding(.top, 8)
                 }
+            }
+            .onReceive(NotificationCenter.default.publisher(for: StudioImageFiles.didDelete)) { event in
+                guard let name = event.object as? String else { return }
+                if !privateSession { turns.detachImage(named: name) }
             }
             .onReceive(NotificationCenter.default.publisher(for: .localModelReloaded)) { _ in reloadNotice = true }
             .task(id: reloadNotice) {
@@ -407,6 +436,10 @@ struct OfflineStudio: View {
                                     }
                                 }.disabled(task != nil)
                             }
+                        }
+                    } else if usesMuseImageBoard {
+                        ToolbarItemGroup(placement: .topBarTrailing) {
+                            Button("Galleri", systemImage: "photo.stack") { studioPage = .gallery }
                         }
                     } else if sessionUnlocked {
                         ToolbarItem(placement: .topBarTrailing) {
@@ -488,11 +521,15 @@ struct OfflineStudio: View {
             .sheet(item: $studioShareSheet) { item in
                 if canShowStudio { StudioImageShareController(files: item.files) }
             }
-            .fullScreenCover(item: $imageViewer) { item in
+            .fullScreenCover(item: $imageViewer, onDismiss: {
+                if !privateSession { Task { await refreshPublicGallery() } }
+            }) { item in
                 if canShowStudio {
                     let files = filteredImageHistory.contains(item.url) ? filteredImageHistory : batchImageURLs
                     StudioImageViewer(files: files.contains(item.url) ? files : [item.url], selected: item.url,
-                                      privateImages: privateSession ? privateImages : [:])
+                                      privateImages: privateSession ? privateImages : [:],
+                                      library: history,
+                                      metadata: privateSession ? transientDetails : galleryIndex.details)
                 }
             }
             .confirmationDialog("Slet de valgte billeder?", isPresented: $confirmGalleryDelete) {
@@ -702,7 +739,7 @@ struct OfflineStudio: View {
                         Label(privateArchiveIssue, systemImage: "exclamationmark.triangle")
                             .font(.callout).padding(10).fadedGlassSurface(radius: 16).padding(.horizontal)
                     }
-                } else {
+                } else if !usesMuseImageBoard {
                     Group {
                         if studioTypeSize.isAccessibilitySize { studioPicker.pickerStyle(.menu) }
                         else { studioPicker.pickerStyle(.segmented) }
@@ -816,7 +853,7 @@ struct OfflineStudio: View {
                         .foregroundStyle(palette.text).accessibilityAddTraits(.isHeader)
                     Button { authenticate() } label: {
                         LumiStudioTile(title: authenticating ? "Låser op…" : "Lås op", symbol: "faceid",
-                                       picture: MuseTool.lofi.artwork, subtitle: "Face ID eller Touch ID", height: 170)
+                                       picture: MuseTool.lofi.artwork, subtitle: "Face ID, Touch ID eller kode", height: 170)
                     }.buttonStyle(MusePress()).disabled(authenticating || studioPhase != .active)
                     if privateSession {
                         Label(privateRetentionHint, systemImage: "lock.shield")

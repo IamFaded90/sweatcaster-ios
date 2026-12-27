@@ -349,6 +349,7 @@ final class JobNotifications: NSObject, UNUserNotificationCenterDelegate, @unche
 }
 
 struct JobNotificationSettings: View {
+    @AppStorage(AppStorageKeys.notificationsEnabled("song")) private var song = true
     @AppStorage(AppStorageKeys.notificationsEnabledVideo) private var video = true
     @AppStorage(AppStorageKeys.notificationsEnabledVideoFailed) private var videoFailure = true
     @AppStorage(AppStorageKeys.notificationsEnabledCode) private var code = true
@@ -356,6 +357,7 @@ struct JobNotificationSettings: View {
     @AppStorage(AppStorageKeys.notificationsEnabled("tradera")) private var tradera = true
 
     var body: some View {
+        Toggle("Sang færdig", isOn: $song)
         Toggle("Video færdig", isOn: $video)
         Toggle("Video fejlede", isOn: $videoFailure)
         Toggle("Kodeforslag klar", isOn: $code)

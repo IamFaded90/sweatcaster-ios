@@ -46,6 +46,7 @@ import UIKit
     let api: LiveAPI?
     let created: (PrivateChatTurn) -> Void
     @State private var prompt: String
+    @State private var imageCount = 1
     // Plan 11 Runde 04 (B): negativ prompt i værkstedet som i studiet.
     // Sendes med i telefon-renderen; PC-kaldet har ingen parameter til
     // den (se createImage og teksten under feltet).
@@ -106,6 +107,11 @@ import UIKit
                                 }.disabled(task != nil)
                                 if !model.isInstalled { Button("Hent billedmodel", systemImage: "arrow.down.circle") { downloads = true } }
                             }
+                            HStack {
+                                Label("Beskrivelse", systemImage: "text.alignleft").font(.subheadline.bold())
+                                Spacer()
+                                StudioImageCountMenu(count: $imageCount).disabled(task != nil)
+                            }
                             TextField("Beskriv billedet eller ændringen", text: $prompt, axis: .vertical).lineLimit(3...8)
                                 .padding(14)
                                 .background(palette.inputFill, in: .rect(cornerRadius: 16))
@@ -127,10 +133,11 @@ import UIKit
                             } else if second != nil && model != .fluxKlein {
                                 Text("To referencefotos kræver FLUX.2 Klein.").font(.subheadline)
                             }
-                            HStack {
-                                Button("Lav billede", systemImage: "photo.badge.plus") { generate(1) }.buttonStyle(MuseStudioButtonStyle())
-                                Button("4 forslag", systemImage: "square.grid.2x2") { generate(4) }.buttonStyle(.bordered)
-                            }.disabled(!ready)
+                            Button(imageCount == 4 ? "Lav fire variationer" : "Lav billede",
+                                   systemImage: imageCount == 4 ? "square.grid.2x2.fill" : "wand.and.stars") {
+                                generate(imageCount)
+                                imageCount = 1
+                            }.buttonStyle(MuseStudioButtonStyle()).disabled(!ready)
                             if task != nil { ProgressView(progress); Button("Stop", systemImage: "stop.circle") { task?.cancel() } }
                             if let notice { Text(notice).font(.subheadline).foregroundStyle(.secondary) }
                         }

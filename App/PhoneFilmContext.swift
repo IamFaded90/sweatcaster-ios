@@ -4,9 +4,11 @@ struct PhoneFilmContext: Equatable {
     let id: String
     let title: String
     let position: Double
+    var resumeID: String? = nil
+    var historyID: String { resumeID ?? id }
     func stillApplies(to current: Self?) -> Bool {
         guard let current, position.isFinite, current.position.isFinite else { return false }
-        return id == current.id && current.position + 0.25 >= position
+        return id == current.id && historyID == current.historyID && current.position + 0.25 >= position
     }
     static func instructions(transcript: String, question: String) -> String {
         """

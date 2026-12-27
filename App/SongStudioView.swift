@@ -108,6 +108,7 @@ import UIKit
             if value.voice == nil, phoneVoiceURL != nil { value.voice = Data([0]) }
             if value.styleReference == nil, session.phoneStyleURL != nil { value.styleReference = Data([0]) }
         }
+        if onPhone && value.usesIsolatedVocal { return "Vælg PC for at beholde din egen solovokal." }
         if let problem = value.phoneReferenceProblem(sourceSeconds: session.phoneMusicSeconds) { return problem }
         return value.problem
     }
@@ -188,7 +189,7 @@ import UIKit
                 if value != .remix { session.clearStyleReference() }
             }
             .onChange(of: onPhone) { _, value in
-                if (value && phoneVoiceURL != nil) || (!value && draft.voice != nil) { draft.seconds = 30 }
+                if value && phoneVoiceURL != nil { draft.seconds = 30 }
                 if !value { refresh() }
             }
     }
@@ -422,9 +423,9 @@ import UIKit
     @ViewBuilder private var engineControls: some View {
         MuseStudioDevice(onPC: Binding(get: { !onPhone }, set: { onPhone = !$0 })).disabled(busy || phone.busy || phone.referenceBusy)
         if !onPhone { activePCSongs }
-        if !onPhone, let api, draft.mode == .new, !draft.instrumental {
-            PCMediaProfiles(kind: .song, api: api, scope: nil, initialPrompt: draft.prompt, initialLyrics: draft.lyrics).disabled(busy)
-            Text("Begge PC-modeller herover laver sange på 30 sekunder.")
+        if !onPhone, let api, draft.mode == .new, !hasVoice, draft.source == nil, phoneMusicURL == nil {
+            PCMediaProfiles(kind: .song, api: api, scope: nil, initialPrompt: draft.prompt, initialLyrics: draft.lyrics, songOptions: draft).disabled(busy)
+            Text("Ekstra PC-modeller bruger tekst. Vælg Min stemme for at bruge en optagelse i stedet.")
                 .font(.caption).foregroundStyle(palette.secondary)
         }
         if onPhone {
@@ -742,14 +743,15 @@ import UIKit
             do {
                 let temp = FileManager.default.temporaryDirectory
                     .appendingPathComponent("sangstudie-stemme-" + voice.id.uuidString + ".wav")
-                try data.write(to: temp, options: .atomic)
+                defer { try? FileManager.default.removeItem(at: temp) }
+                try data.write(to: temp, options: [.atomic, .completeFileProtection])
                 let imported = try await SongReferenceAudio.importPhone(temp, voice: true)
                 try Task.checkCancellation()
                 session.clearPhoneVoice()
                 if draft.instrumental { draft.instrumental = false }
                 draft.voice = data; voiceName = voice.name
-                phoneVoiceURL = imported.url; phoneVoiceName = voice.name; draft.seconds = 30
-                notice = voice.name + " er valgt som sangstemme. Varigheden er sat til 30 sekunder, fordi sangen bruger en stemmeprøve."
+                phoneVoiceURL = imported.url; phoneVoiceName = voice.name; if onPhone { draft.seconds = 30 }
+                notice = voice.name + " bruges som klangreference. Den genererede stemme kan afvige."
             } catch {
                 if !Task.isCancelled { notice = "Sangreferencen kunne ikke hentes. " + error.localizedDescription }
             }
@@ -1205,7 +1207,7 @@ import UIKit
                 HStack(spacing: 10) { timingChoices }
                 VStack(alignment: .leading, spacing: 8) { timingChoices }
             }
-            if hasVoice {
+            if onPhone && hasVoice {
                 Text("Varigheden er låst til 30 sekunder, fordi sangen bruger en stemmeprøve. Fjern stemmeprøven for at vælge en længere sang.")
                     .font(.caption).foregroundStyle(palette.secondary)
             }
@@ -1233,7 +1235,7 @@ import UIKit
             Label("\(Int(draft.seconds)) sek.", systemImage: "timer")
                 .fixedSize(horizontal: true, vertical: false).frame(maxWidth: .infinity, minHeight: 44).padding(.horizontal, 12)
                 .fadedGlassSurface(radius: 16, interactive: true)
-        }.disabled(phoneVoiceURL != nil || draft.voice != nil)
+        }.disabled(onPhone && hasVoice)
     }
 
     @ViewBuilder private var songDetails: some View {
@@ -1288,9 +1290,16 @@ import UIKit
     @ViewBuilder private var musicFileInputs: some View {
         if draft.mode == .remix, draft.keepsOriginalLyrics {
             Toggle("Behold den indspillede vokal", isOn: Binding(
-                get: { draft.preserveRecordedVocal == true }, set: { draft.preserveRecordedVocal = $0 }))
+                get: { draft.preserveRecordedVocal == true }, set: { enabled in
+                    draft.preserveRecordedVocal = enabled
+                    if !enabled { draft.isolatedVocal = nil }
+                }))
             if draft.keepsRecordedVocal {
-                Text("Originalens stemme lægges over ny musik. Lidt af den gamle musik kan følge med.")
+                if !onPhone {
+                    Toggle("Kun min stemme i lydfilen", isOn: Binding(
+                        get: { draft.isolatedVocal == true }, set: { draft.isolatedVocal = $0 ? true : nil }))
+                }
+                Text(draft.usesIsolatedVocal ? "PC’en bruger selve optagelsen som vokal over ny musik. Vælg en fil uden baggrundsmusik." : "Originalens stemme lægges over ny musik. Lidt af den gamle musik kan følge med.")
                     .font(.caption).foregroundStyle(palette.secondary)
             }
         }
@@ -1461,6 +1470,11 @@ import UIKit
                 guard !locked else { return }
                 pickVoiceAfterDismiss = true
                 showSingingVoice = false
+            }, canRecordSolo: phoneMusicURL == nil && draft.source == nil && voiceConflict == nil, useSolo: { url in
+                guard !locked, !onPhone, !hasVoice, voiceConflict == nil, phoneMusicURL == nil, draft.source == nil else { return false }
+                importAudio(url, voice: false, name: "Min sangvokal", temporaryRecording: true, solo: true)
+                showSingingVoice = false
+                return true
             }, use: { url in
                 guard !locked, voiceConflict == nil, !phone.busy, !phone.referenceBusy else { return false }
                 importAudio(url, voice: true, name: "Min optagelse", temporaryRecording: true)
@@ -1780,7 +1794,7 @@ import UIKit
         }
     }
     private func importAudio(_ url: URL, voice: Bool, style: Bool = false, name: String? = nil,
-                             originalLyrics: String? = nil, temporaryRecording: Bool = false) {
+                             originalLyrics: String? = nil, temporaryRecording: Bool = false, solo: Bool = false) {
         guard !busy, !phone.busy, !phone.referenceBusy else { return }
         let toPhone = onPhone
         busy = true; notice = nil
@@ -1800,6 +1814,9 @@ import UIKit
                 let imported = try await SongReferenceAudio.importPhone(local, voice: voice || style)
                 var accepted = false
                 defer { if !accepted { SongReferenceAudio.discardPhoneCopy(imported.url) } }
+                if solo && imported.seconds < 10 {
+                    notice = "Syng i mindst 10 sekunder. Din tidligere kladde er bevaret."; return
+                }
                 let data = toPhone ? nil : try await SongReferenceAudio.prepare(imported.url, seconds: voice || style ? 30 : 180)
                 try Task.checkCancellation()
                 let selectedName = name ?? url.lastPathComponent
@@ -1809,10 +1826,19 @@ import UIKit
                     draft.styleReference = data
                 } else if voice {
                     session.clearPhoneVoice()
-                    phoneVoiceURL = imported.url; phoneVoiceName = selectedName; draft.seconds = 30
+                    phoneVoiceURL = imported.url; phoneVoiceName = selectedName; if toPhone { draft.seconds = 30 }
                     draft.voice = data; voiceName = selectedName
                 } else {
                     session.clearPhoneMusic()
+                    draft.isolatedVocal = nil
+                    if solo {
+                        draft.instrumental = false
+                        session.chooseLyrics(.original, mode: .remix)
+                        draft.preserveRecordedVocal = true
+                        draft.isolatedVocal = true
+                        draft.seconds = min(180, imported.seconds.rounded(.down))
+                        draft.id = UUID()
+                    }
                     phoneMusicURL = imported.url; phoneMusicName = selectedName
                     session.phoneMusicSeconds = imported.seconds
                     draft.source = data; sourceName = selectedName
@@ -1822,7 +1848,7 @@ import UIKit
                     }
                 }
                 accepted = true
-                notice = "Lydreferencen er klar · \(Int(imported.seconds)) sek. · " + (toPhone ? "iPhone" : "PC")
+                notice = solo ? "Din egen vokal er valgt. Beskriv musikken og start på PC." : "Lydreferencen er klar · \(Int(imported.seconds)) sek. · " + (toPhone ? "iPhone" : "PC")
             } catch {
                 if Task.isCancelled { notice = "Valg af lydfil blev stoppet. Den tidligere reference er bevaret." }
                 else if !url.isFileURL { notice = "Kunne ikke åbne lydfilen. Tjek linket og størrelsen, eller vælg filen på telefonen." }
@@ -1948,7 +1974,10 @@ import UIKit
             if draft.keepsBacking && catalog?.backingVocalRemix != true {
                 notice = "PC’en mangler vokaladskillelse til din musik. Opdatér PC-delen, eller vælg iPhone."; return
             }
-            if draft.keepsRecordedVocal && catalog?.recordedVocalRemix != true {
+            if draft.usesIsolatedVocal && catalog?.isolatedVocal != true {
+                notice = "PC’en mangler direkte vokalmix. Opdatér PC-broen. Optagelsen er stadig valgt."; return
+            }
+            if draft.keepsRecordedVocal && !draft.usesIsolatedVocal && catalog?.recordedVocalRemix != true {
                 notice = "PC’en skal have den nye vokaladskillelse klar. Opdatér PC-delen, eller slå Behold originalens indspillede vokal fra."; return
             }
         }
@@ -2059,7 +2088,7 @@ import UIKit
                 if let old = catalog {
                     catalog = SongStudioCatalog(ready: old.ready, voiceReference: old.voiceReference,
                                                 jobs: old.jobs.filter { $0.id != job.id }, remixControls: old.remixControls,
-                                                recordedVocalRemix: old.recordedVocalRemix, backingVocalRemix: old.backingVocalRemix)
+                                                recordedVocalRemix: old.recordedVocalRemix, backingVocalRemix: old.backingVocalRemix, isolatedVocal: old.isolatedVocal, songParameters: old.songParameters)
                 }
                 if draft.id == job.id { draft.id = UUID(); previous = nil }
                 notice = localFilesRemain
@@ -2092,6 +2121,8 @@ import UIKit
     let selectedData: Data?
     let conflict: String?
     let pick: () -> Void
+    let canRecordSolo: Bool
+    let useSolo: (URL) -> Bool
     let use: (URL) -> Bool
     let remove: () -> Void
     @StateObject private var recorder = ClonedVoiceRecorder()
@@ -2101,6 +2132,7 @@ import UIKit
     @Environment(\.fadedPalette) private var palette
     @Environment(\.accessibilityReduceMotion) private var reduced
     @AppStorage(AppStorageKeys.qolReduceMotion) private var calm = false
+    @State private var solo = false
     @State private var transferred = false
     @State private var removing = false
     @State private var issue: String?
@@ -2124,7 +2156,9 @@ import UIKit
                             }
                         }
                     }
-                    Text(phone ? "Bruges til 30 sekunders sang på din iPhone. Stemmen kan afvige."
+                    Text(solo && (recorder.recording || recorder.url != nil)
+                         ? "PC’en bruger din optagelse direkte som sangstemme."
+                         : phone ? "Bruges til 30 sekunders sang på din iPhone. Stemmen kan afvige."
                                : "Din prøve sendes til den valgte PC, når du starter sangen. Stemmen kan afvige.")
                         .font(.caption).foregroundStyle(palette.secondary)
                 }.padding().animation(reduced || calm ? nil : .easeInOut(duration: 0.18), value: recorder.recording)
@@ -2152,7 +2186,7 @@ import UIKit
             Button("Annuller") { recorder.clear() }
         } else if recorder.recording {
             if let art = MuseTool.mic.artwork { MuseThumbnail(image: art, height: 164, radius: 16) }
-            ProgressView(value: min(recorder.seconds, 30), total: 30)
+            ProgressView(value: min(recorder.seconds, solo ? 180 : 30), total: solo ? 180 : 30)
             Button("Stop · \(Int(recorder.seconds)) sek.", systemImage: "stop.fill") {
                 recorder.stop()
             }.buttonStyle(MuseStudioButtonStyle())
@@ -2160,22 +2194,32 @@ import UIKit
             Text("Din optagelse · \(Int(recorder.seconds)) sek.").font(.headline)
             MuseStudioWave(url: url)
             playback(url, data: nil)
-            Button(selectedName == nil ? "Brug min optagelse" : "Erstat den valgte prøve", systemImage: "checkmark") {
+            Button(solo ? "Behold min optagelse" : (selectedName == nil ? "Brug som stemmeprøve" : "Erstat den valgte prøve"), systemImage: "checkmark") {
                 preview.stop()
-                transferred = use(url)
+                guard !transferred else { return }
+                guard !solo || recorder.seconds >= 10 else { issue = "Optag mindst 10 sekunder."; return }
+                transferred = solo ? useSolo(url) : use(url)
                 if !transferred { issue = "Sangstudiet er optaget. Prøv igen om lidt." }
             }.buttonStyle(MuseStudioButtonStyle())
             Button("Slet optagelse", role: .destructive) {
+                guard !transferred else { return }
                 preview.stop(); recorder.clear(); issue = nil
             }.frame(minHeight: 44)
         } else {
-            MusicPictureButton(title: "Optag", art: .mic, symbol: "mic.fill", height: 164) {
+            if !phone && selectedName == nil && canRecordSolo {
+                MusicPictureButton(title: "Syng selv · behold min vokal", art: .mic, symbol: "waveform", height: 144) {
+                    issue = nil; solo = true; preview.stop(); MusicPlayer.shared.pause(); recorder.start(maximum: 180)
+                }
+                Text("Syng alene i 10–180 sekunder. Når du starter sangen, sender appen din vokal til din parrede PC og lægger ny musik under den.").font(.caption)
+            }
+            MusicPictureButton(title: "Optag en klangreference", art: .mic, symbol: "mic.fill", height: 112) {
+                solo = false
                 issue = nil; preview.stop(); MusicPlayer.shared.pause(); recorder.start()
             }
             MusicPictureButton(title: "Vælg lydprøve", art: .headphones, symbol: "folder", height: 112) {
                 preview.stop(); pick()
             }
-            Text("Syng alene uden baggrundsmusik. Op til 30 sekunder.").font(.subheadline)
+            Text("Klangreference · Syng alene i op til 30 sekunder.").font(.subheadline)
         }
     }
 

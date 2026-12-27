@@ -33,6 +33,18 @@ struct MusicPlaybackSnapshot: Codable, Equatable {
     var repeatsOne = false
     var miniPlayerDismissed = false
     var playlistID: UUID? = nil
+    // Nil means straight playback, including old archives. Reuse the saved
+    // tracks rather than serializing artwork and metadata a second time.
+    var originalOrder: [String]? = nil
+    static func originalQueue(_ ids: [String], from tracks: [MusicTrack]) -> [MusicTrack] {
+        var pool = tracks
+        var restored: [MusicTrack] = []
+        for id in ids {
+            guard let index = pool.firstIndex(where: { $0.id == id }) else { continue }
+            restored.append(pool.remove(at: index))
+        }
+        return restored + pool
+    }
     var valid: Bool {
         !queue.isEmpty && queue.indices.contains(index)
             && position.isFinite && position >= 0 && position < 86_400
@@ -84,5 +96,6 @@ extension MusicPlaybackSnapshot {
         // Older saved queues did not distinguish pause from closing the player.
         miniPlayerDismissed = try values.decodeIfPresent(Bool.self, forKey: .miniPlayerDismissed) ?? false
         playlistID = try values.decodeIfPresent(UUID.self, forKey: .playlistID)
+        originalOrder = try values.decodeIfPresent([String].self, forKey: .originalOrder)
     }
 }

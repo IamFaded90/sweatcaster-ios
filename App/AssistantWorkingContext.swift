@@ -49,6 +49,15 @@ struct AssistantWorkingContext: Codable, Equatable, Sendable {
         return position + 0.25 >= captured
     }
 
+    /// Avoid silently sending a question without its selected context.
+    static func checkedMessage(_ question: String, context: Self?, owner: UUID) -> String? {
+        guard question.unicodeScalars.count <= 2_000 else { return nil }
+        guard let context else { return question }
+        guard context.available(to: owner) else { return nil }
+        let result = context.append(to: question)
+        return result != question && result.unicodeScalars.count <= 2_000 ? result : nil
+    }
+
     func append(to question: String, limit: Int = 2_000) -> String {
         guard !privateContent, !id.isEmpty, !title.isEmpty else { return question }
         let filmRule = kind == .film ? " Film: brug kun det sete uddrag; afslør ingen senere scener. Ukendt person kræver afklaring." : ""

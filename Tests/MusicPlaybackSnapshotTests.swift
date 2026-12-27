@@ -2,6 +2,16 @@ import XCTest
 @testable import SweatCaster
 
 final class MusicPlaybackSnapshotTests: XCTestCase {
+    func testShuffleSurvivesReopeningWithoutResurrectingRemovedSongs() throws {
+        let a = MusicTrack(id: "abcdefghijk", title: "A", artist: "Test")
+        let b = MusicTrack(id: "bcdefghijkl", title: "B", artist: "Test")
+        let value = MusicPlaybackSnapshot(queue: [b, a], index: 0, position: 0, repeats: false,
+                                          originalOrder: [a.id, a.id, b.id])
+        let copy = try JSONDecoder().decode(MusicPlaybackSnapshot.self, from: JSONEncoder().encode(value))
+        let restored = MusicPlaybackSnapshot.originalQueue(try XCTUnwrap(copy.originalOrder), from: copy.queue)
+        XCTAssertEqual(restored.map(\.id), [a.id, b.id])
+    }
+
     func testMixComparisonKeepsPositionWhenTempoAndExcerptStartDiffer() {
         for tempo in [0.8, 1, 1.25, 1.4] {
             let b = MusicMixTimeline.offset(current: 52, previousStart: 28, previousRate: 1,

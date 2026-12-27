@@ -37,6 +37,15 @@ public struct VideoEditorView: View {
     /// Export-only watermark corner exposed through the editor namespace.
     public typealias WatermarkPosition = VideoWatermarkPosition
 
+    private var splitOriginal: ((Double) -> Void)?
+
+    /// The host owns the source file. Report source seconds, not retimed seconds.
+    public func onSplitOriginal(_ action: @escaping (Double) -> Void) -> Self {
+        var copy = self
+        copy.splitOriginal = action
+        return copy
+    }
+
     // MARK: - Body
 
     public var body: some View {
@@ -173,12 +182,26 @@ public struct VideoEditorView: View {
     @ViewBuilder
     private var exportToolbarAction: some View {
         if editorViewModel.currentVideo != nil {
-            Button(action: presentExporter) {
-                Image(systemName: "square.and.arrow.up")
+            if let splitOriginal {
+                Menu {
+                    Button(VideoEditorStrings.export, systemImage: "square.and.arrow.up", action: presentExporter)
+                    Button("Del original ved markøren", systemImage: "scissors") {
+                        videoPlayer.pause()
+                        splitOriginal(videoPlayer.splitPositionInOriginal)
+                    }
+                } label: {
+                    Image(systemName: "scissors").accessibilityLabel("Del klip eller eksportér")
+                }
+                .videoEditorToolbarActionButtonStyle(VideoEditorToolbarActionLayout.exportButtonStyle)
+                .disabled(manualSaveCoordinator.isSaving)
+            } else {
+                Button(action: presentExporter) {
+                    Image(systemName: "square.and.arrow.up")
+                }
+                .accessibilityLabel(VideoEditorStrings.export)
+                .videoEditorToolbarActionButtonStyle(VideoEditorToolbarActionLayout.exportButtonStyle)
+                .disabled(manualSaveCoordinator.isSaving)
             }
-            .accessibilityLabel(VideoEditorStrings.export)
-            .videoEditorToolbarActionButtonStyle(VideoEditorToolbarActionLayout.exportButtonStyle)
-            .disabled(manualSaveCoordinator.isSaving)
         }
     }
 

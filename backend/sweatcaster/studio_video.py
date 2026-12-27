@@ -17,7 +17,8 @@ from hashlib import sha256
 from io import BytesIO
 from pathlib import Path
 from struct import unpack_from
-from threading import Lock
+from threading import Lock, Thread
+import base64
 from uuid import UUID
 
 import requests
@@ -26,7 +27,7 @@ from starlette.concurrency import run_in_threadpool
 
 from sweatcaster.dto import ApiError
 from sweatcaster.lumi_companion import normalize_reference
-from sweatcaster.studio_video_workflows import MODES, MODE_FALLBACKS, studio_dimensions, workflow
+from sweatcaster.studio_video_workflows import MODES, MODE_FALLBACKS, sampler_profile, studio_dimensions, workflow
 
 COMFY = "http://127.0.0.1:8188"
 ANIMATION_COMFY = "http://127.0.0.1:8190"
@@ -391,6 +392,9 @@ class StudioVideos:
         self.path = path
         self.lock = Lock()
         self.live_lock = Lock()
+        self.wan_dir = path.parent / "studio-wan"
+        with self.database() as db:
+            db.execute("UPDATE studio_jobs SET state='failed' WHERE provider='wangp' AND state='submitted'")
 
     @contextmanager
     def database(self):
@@ -399,6 +403,9 @@ class StudioVideos:
             db.execute("""CREATE TABLE IF NOT EXISTS studio_jobs (
                 id TEXT PRIMARY KEY, mode TEXT NOT NULL, digest TEXT NOT NULL, provider TEXT NOT NULL,
                 state TEXT NOT NULL, created REAL NOT NULL
+            )""")
+            db.execute("""CREATE TABLE IF NOT EXISTS studio_sampling (
+                id TEXT PRIMARY KEY, seed INTEGER NOT NULL, steps INTEGER NOT NULL, cfg REAL NOT NULL
             )""")
             yield db
 
@@ -418,8 +425,9 @@ class StudioVideos:
         except ApiError as exc:
             available, message = {}, str(exc)
         with self.database() as db:
-            previous = db.execute("SELECT id FROM studio_jobs WHERE state != 'deleted' ORDER BY created DESC LIMIT 1").fetchone()
+            previous = db.execute("SELECT id FROM studio_jobs WHERE state != 'deleted' AND provider != 'wangp' ORDER BY created DESC LIMIT 1").fetchone()
         return {
+            "customAspect": True,
             "modes": [self._mode_summary(mode, available, selected) for mode in MODES],
             "lastJob": previous["id"] if previous else None,
             "message": message,
@@ -430,7 +438,8 @@ class StudioVideos:
         resolved = selected.get(mode.id, mode)
         ready = mode.id in available and not available[mode.id]
         return {"id": mode.id, "title": resolved.title, "photos": mode.photos, "ready": ready,
-                "missing": available.get(mode.id, []), "quickPreview": ready and resolved.distilled}
+                "missing": available.get(mode.id, []), "quickPreview": ready and resolved.distilled,
+                "sampling": sampler_profile(resolved) if ready else None}
 
     def _job(self, job_id):
         with self.database() as db:
@@ -444,7 +453,122 @@ class StudioVideos:
             db.execute("UPDATE studio_jobs SET state = ?, provider = COALESCE(?, provider) WHERE id = ? AND state != 'deleted'",
                        (state, provider, job_id))
 
+    def cancel(self, job_id):
+        # Never use /interrupt: on a shared installation it can stop someone else's work.
+        with self.lock:
+            job = self._job(job_id)
+            if job["state"] == "cancelled":
+                return self.status(job_id)
+            if job["provider"] == "wangp":
+                from sweatcaster.song_routes import cancel_profile
+                cancel_profile(job_id)
+                self._set_state(job_id, "cancelled")
+                return self.status(job_id)
+            base, provider = _provider_target(job["provider"])
+            with _comfy() as session:
+                phase, actual = _queue_status(session, base, provider, job_id)
+                if phase not in ("queued", "rendering") or not actual:
+                    raise ApiError(409, "NOT_RUNNING", "Jobbet kører ikke længere, eller køen svarer ikke.")
+                result = _json(session, "POST", "/api/jobs/" + _id(actual) + "/cancel", base=base, json={})
+                if result.get("cancelled") is not True:
+                    raise ApiError(409, "NOT_RUNNING", "PC’en bekræftede ikke stop.")
+                self._set_state(job_id, "stopping", (ANIMATION_PREFIX if base == ANIMATION_COMFY else "") + actual)
+            return self.status(job_id)
+
+    def history(self):
+        with self.database() as db:
+            rows = db.execute("SELECT * FROM studio_jobs WHERE state != 'deleted' ORDER BY created DESC LIMIT 100").fetchall()
+        jobs = []
+        # Older Comfy jobs can only have finished: submit permits one active job at a time.
+        newest_comfy = True
+        for row in rows:
+            if row["provider"] == "wangp":
+                jobs.append(self.status(row["id"]))
+                continue
+            if newest_comfy:
+                newest_comfy = False
+                try:
+                    jobs.append(self.status(row["id"]))
+                    continue
+                except (ApiError, requests.RequestException):
+                    pass
+            if row["state"] in ("failed", "cancelled"):
+                continue
+            if self._local_result(row):
+                jobs.append(JobResult("ready", "complete").payload(row))
+        return {"jobs": jobs}
+
+    def _local_result(self, job):
+        try:
+            if job["provider"] == "wangp":
+                directory = self.wan_dir
+                file = directory / (_id(job["id"]) + ".mp4")
+            else:
+                directory = _output_directory(_provider_target(job["provider"])[0])
+                file = next(item for item in directory.glob(_id(job["id"]) + "_*.mp4")
+                            if re.fullmatch(re.escape(job["id"]) + r"_[0-9]{5}_[.]mp4", item.name))
+            if file.resolve() == file.absolute() and file.is_file() and 32 < file.stat().st_size <= MAX_VIDEO:
+                return file
+        except (ApiError, OSError, StopIteration):
+            pass
+        return None
+
+    def submit_wan(self, job_id, body):
+        from sweatcaster.song_routes import available_profiles
+        job_id = _id(job_id)
+        name = body.get("model")
+        prompt = body.get("prompt")
+        if (not isinstance(name, str) or not name.startswith(("t2v_", "ti2v_")) or
+                not isinstance(prompt, str) or not 1 <= len(prompt.strip()) <= 1500 or "\x00" in prompt
+                or body.get("frames", "33") not in ("17", "33")):
+            raise ApiError(422, "INVALID_INPUT", "Kontrollér model, længde og beskrivelse.")
+        payload = {"model": name, "prompt": prompt, "frames": body.get("frames", "33")}
+        digest = sha256(json.dumps(payload).encode()).hexdigest()
+        with self.lock:
+            with self.database() as db:
+                known = db.execute("SELECT * FROM studio_jobs WHERE id=?", (job_id,)).fetchone()
+                if known:
+                    if known["provider"] != "wangp" or known["digest"] != digest:
+                        raise ApiError(409, "REQUEST_REUSED", "Jobnummeret er i brug.")
+                    return self.status(job_id)
+                if name not in available_profiles():
+                    raise _unavailable("WanGP-modellen er ikke klar.")
+                if db.execute("SELECT 1 FROM studio_jobs WHERE provider='wangp' AND state='submitted'").fetchone():
+                    raise ApiError(409, "BUSY", "WanGP arbejder allerede.")
+                db.execute("INSERT INTO studio_jobs VALUES (?,?,?,'wangp','submitted',?)", (job_id, name, digest, time.time()))
+            Thread(target=self._run_wan, args=(job_id, payload), daemon=True).start()
+        return self.status(job_id)
+
+    def _run_wan(self, job_id, payload):
+        from sweatcaster.song_routes import render_profile
+        tmp = self.wan_dir / (job_id + ".tmp")
+        try:
+            result = render_profile(job_id, payload)
+            data = base64.b64decode(result["data"], validate=True)
+            if result["ext"] != "mp4" or len(data) > MAX_VIDEO or not _mp4_duration(data):
+                raise ValueError("Invalid WanGP video")
+            self.wan_dir.mkdir(exist_ok=True)
+            if self.wan_dir.resolve() != self.wan_dir.absolute():
+                raise OSError("Unexpected WanGP folder")
+            with tmp.open("xb") as stream:
+                stream.write(data)
+            tmp.replace(tmp.with_suffix(".mp4"))
+            self._set_state(job_id, "ready")
+        except Exception as exc:
+            self._set_state(job_id, "cancelled" if getattr(exc, "code", None) == "CANCELLED" else "failed")
+        finally:
+            if self.wan_dir.resolve() == self.wan_dir.absolute():
+                tmp.unlink(missing_ok=True)
+
     def _result(self, session, job, *, inspect_output=False):
+        if job["state"] == "cancelled":
+            return JobResult("failed", "cancelled", "Videoen er annulleret.")
+        if job["provider"] == "wangp":
+            if job["state"] == "submitted":
+                return JobResult("working", "rendering", "WanGP laver videoen på PC’en.")
+            if job["state"] == "ready" and self._local_result(job):
+                return JobResult("ready", "complete")
+            return JobResult("failed", "failed", "WanGP leverede ikke et tilgængeligt videoklip.")
         if job["state"] == "failed":
             return JobResult("failed", "failed", "ComfyUI afviste opskriften. Tjek den valgte model på PC’en.")
         base, provider = _provider_target(job["provider"])
@@ -452,6 +576,10 @@ class StudioVideos:
         entry = payload.get(provider) or {}
         status = entry.get("status") or {}
         state = status.get("status_str")
+        if state == "error" and job["state"] == "stopping" and any(
+                isinstance(event, list) and event and event[0] == "execution_interrupted" for event in status.get("messages") or []):
+            self._set_state(job["id"], "cancelled")
+            return JobResult("failed", "cancelled", "Videoen er annulleret.")
         if state == "error":
             return JobResult("failed", "failed", _failure_message(status))
         name = _output_name(entry, job["id"])
@@ -476,6 +604,11 @@ class StudioVideos:
         if state == "success":
             return JobResult("failed", "failed", "ComfyUI afsluttede jobbet uden at gemme en åbnebar MP4-fil.")
         phase, actual_provider = _queue_status(session, base, provider, job["id"])
+        if job["state"] == "stopping":
+            if phase == "missing":
+                self._set_state(job["id"], "cancelled")
+                return JobResult("failed", "cancelled", "Videoen er annulleret.")
+            return JobResult("working", "stopping", "Venter på, at PC’en stopper videoen.")
         if actual_provider:
             if actual_provider != provider:
                 prefix = ANIMATION_PREFIX if base == ANIMATION_COMFY else ""
@@ -499,7 +632,12 @@ class StudioVideos:
         job = self._job(job_id)
         with _comfy() as session:
             result = self._result(session, job, inspect_output=True)
-        return result.payload(job)
+        payload = result.payload(job)
+        with self.database() as db:
+            sampling = db.execute("SELECT seed, steps AS renderSteps, cfg FROM studio_sampling WHERE id=?", (job_id,)).fetchone()
+        if sampling:
+            payload.update(dict(sampling))
+        return payload
 
     def submit(self, body):
         if not isinstance(body, dict):
@@ -512,17 +650,31 @@ class StudioVideos:
         if (mode is None or not isinstance(prompt, str) or not 1 <= len(prompt.strip()) <= 1_000
                 or not isinstance(photos, list) or len(photos) != mode.photos or not isinstance(preview, bool)):
             raise ApiError(422, "INVALID_INPUT", "Skriv op til 1.000 tegn, og vælg billeder til den valgte model.")
+        seed, steps, cfg = (body.get(key) for key in ("seed", "steps", "cfg"))
+        if ((seed is not None and (type(seed) is not int or not 0 <= seed < 2**53))
+                or (steps is not None and (type(steps) is not int or not 1 <= steps <= 40))
+                or (cfg is not None and (type(cfg) not in (int, float) or not 1 <= cfg <= 12))):
+            raise ApiError(422, "INVALID_INPUT", "Tjek seed, antal trin (1–40) og CFG (1–12).")
+        if cfg is not None:
+            cfg = float(cfg)
+        aspect = body.get("aspect", "auto")
+        if aspect not in ("auto", "portrait", "square", "wide"):
+            raise ApiError(422, "INVALID_INPUT", "Ukendt billedformat.")
         if preview and not mode.distilled:
             raise ApiError(422, "INVALID_INPUT", "Den valgte videomodel tilbyder ikke hurtig prøve.")
         photos = [normalize_reference(photo) for photo in photos]
         request = [mode.id, prompt.strip(), [sha256(photo).hexdigest() for photo in photos]]
         if preview:
             request.append("preview")
+        if aspect != "auto":
+            request.append(aspect)
+        if any(value is not None for value in (seed, steps, cfg)):
+            request.append([seed, steps, cfg])
         digest = sha256(json.dumps(request).encode()).hexdigest()
         with self.lock, _comfy() as session:
             with self.database() as db:
                 existing = db.execute("SELECT * FROM studio_jobs WHERE id = ?", (job_id,)).fetchone()
-                latest = db.execute("SELECT * FROM studio_jobs WHERE state != 'deleted' ORDER BY created DESC LIMIT 1").fetchone()
+                latest = db.execute("SELECT * FROM studio_jobs WHERE state != 'deleted' AND provider != 'wangp' ORDER BY created DESC LIMIT 1").fetchone()
             if existing is not None:
                 if existing["state"] == "deleted":
                     raise ApiError(404, "NOT_FOUND", "Videojobbet er slettet.")
@@ -545,13 +697,21 @@ class StudioVideos:
                 raise _unavailable("Den valgte videomodel eller ComfyUI-udvidelse mangler på PC’en.")
             if preview and not mode.distilled:
                 raise _unavailable("Den installerede LTX-model laver allerede korte klip. Slå hurtig prøve fra, og prøv igen.")
+            sampling = sampler_profile(mode)
+            if not sampling["adjustable"] and (steps is not None or cfg is not None):
+                raise ApiError(422, "INVALID_INPUT", "Den installerede model bruger faste trin og CFG. Opdatér modellen.")
+            if seed is None:
+                seed = UUID(job_id).int % (2**53)
             stills = [self._upload(session, job_id, index, photo, base=base) for index, photo in enumerate(photos)]
             dimensions = None
             if photos:
                 from PIL import Image
                 with Image.open(BytesIO(photos[0])) as photo:
                     dimensions = studio_dimensions(mode, *photo.size)
-            graph = workflow(mode, prompt.strip(), stills, job_id, UUID(job_id).int % (2**53),
+            if aspect != "auto":
+                dimensions = studio_dimensions(mode, *{"portrait": (9, 16), "square": (1, 1), "wide": (16, 9)}[aspect])
+            graph = workflow(mode, prompt.strip(), stills, job_id, seed,
+                             sampling_steps=steps, sampling_cfg=cfg,
                              dimensions=dimensions, frame_count=LTX_PREVIEW_FRAMES if preview else None, studio=True)
             output = graph["save"]["inputs"]
             if export == "legacy":
@@ -563,6 +723,8 @@ class StudioVideos:
             with self.database() as db:
                 db.execute("INSERT INTO studio_jobs VALUES (?, ?, ?, ?, 'submitting', ?)",
                            (job_id, mode.id, digest, prefix + job_id, created))
+                db.execute("INSERT INTO studio_sampling VALUES (?,?,?,?)",
+                           (job_id, seed, steps or sampling["steps"], cfg or sampling["cfg"]))
             try:
                 result = _json(session, "POST", "/prompt", base=base, json={
                     "prompt": graph, "prompt_id": job_id, "client_id": job_id,
@@ -586,6 +748,14 @@ class StudioVideos:
 
     def file(self, job_id):
         job = self._job(job_id)
+        local = self._local_result(job)
+        if local and job["state"] not in ("failed", "cancelled", "stopping"):
+            with local.open("rb") as stream:
+                data = stream.read(MAX_VIDEO + 1)
+            if len(data) <= MAX_VIDEO and _mp4_duration(data):
+                return data
+        if job["provider"] == "wangp":
+            raise ApiError(404, "NOT_FOUND", "WanGP-klippet er ikke klar.")
         with _comfy() as session:
             result = self._result(session, job)
             if result.state != "ready":
@@ -610,6 +780,12 @@ class StudioVideos:
             with _comfy() as session:
                 if self._result(session, job).state == "working":
                     raise ApiError(409, "NOT_READY", "Vent til videojobbet er afsluttet.")
+            if job["provider"] == "wangp":
+                file = self._local_result(job)
+                if file:
+                    file.unlink(missing_ok=True)
+                self._set_state(job_id, "deleted")
+                return {"ok": True}
             base, _ = _provider_target(job["provider"])
             directory = _output_directory(base)
             pattern = re.compile(re.escape(job_id) + r"_[0-9]{5}_[.]mp4")
@@ -622,6 +798,8 @@ class StudioVideos:
             except OSError as exc:
                 raise _unavailable("Videofilen kunne ikke slettes fra PC’en.") from exc
             self._set_state(job_id, "deleted")
+            with self.database() as db:
+                db.execute("DELETE FROM studio_sampling WHERE id=?", (job_id,))
         return {"ok": True}
 
 
@@ -668,6 +846,18 @@ def register_studio_video(app, settings, authorize):
         except (ValueError, RecursionError) as exc:
             raise ApiError(422, "INVALID_INPUT", "Videoopgaven kunne ikke læses.") from exc
         return await run_in_threadpool(videos.submit, body)
+
+    @router.get("/history")
+    def history():
+        return videos.history()
+
+    @router.put("/wan/{job_id}")
+    def wan(job_id: str, payload: dict):
+        return videos.submit_wan(job_id, payload)
+
+    @router.put("/{job_id}/cancel")
+    def cancel(job_id: str):
+        return videos.cancel(job_id)
 
     @router.get("/{job_id}")
     def status(job_id: str):

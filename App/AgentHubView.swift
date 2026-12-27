@@ -1,3 +1,4 @@
+import CastBrowserFeature
 // Agent hub screens, live status and local bot actions.
 
 import Foundation
@@ -377,14 +378,14 @@ import PhoneAgentCore
                 VillageBotAvatar(bot: bot, size: 60, radius: 30).accessibilityHidden(true)
                 VStack(alignment: .leading, spacing: 6) {
                     Text(VillageDeskIdentity.title(for: bot, in: renderedBots)).font(.title.bold()).accessibilityAddTraits(.isHeader)
-                    if !demoVillage, let job = AgentWorkProjection.ordered(phoneAgent.records.filter { $0.owner == bot.id }).first {
-                        Text(job.message).font(.subheadline).foregroundStyle(palette.cyan).lineLimit(2)
-                        Text(job.goal).font(.headline).lineLimit(2).privacySensitive()
-                    } else if let specialty = bot.specialty, !specialty.isEmpty {
+                    if let specialty = bot.specialty, !specialty.isEmpty {
                         Text(specialty).font(.subheadline).foregroundStyle(palette.secondary)
                     }
                 }
             }.frame(maxWidth: .infinity, alignment: .leading)
+            if !demoVillage, bot.id != VillageBot.lumiID, hubPhase == .active {
+                agentWorkOverview(bot).privacySensitive()
+            }
             Button { openBotComputer(bot) } label: {
                 Label("Åbn computer", systemImage: "laptopcomputer").font(.headline)
                     .frame(maxWidth: .infinity, minHeight: 52)
@@ -398,8 +399,69 @@ import PhoneAgentCore
         }.padding(16).fadedGlassSurface(radius: FadedRadius.hero)
     }
 
+    private func agentWorkOverview(_ bot: VillageBot) -> some View {
+        let own = AgentWorkProjection.ordered(phoneAgent.records.filter { $0.owner == bot.id && $0.isSharedExcerpt != true })
+        let approvals = own.filter { $0.state == .awaitingApproval && $0.pending != nil }
+        let current = own.first { $0.state != .completed && ($0.state != .awaitingApproval || $0.pending == nil) }
+        let result = own.first { $0.state == .completed && !$0.answer.isEmpty && $0.deletedResults.isEmpty }
+        return VStack(alignment: .leading, spacing: 10) {
+            ForEach(approvals.prefix(2)) { job in
+                agentWorkLink(job, heading: "Venter på din godkendelse", icon: "hand.raised.fill", tint: palette.warning)
+            }
+            if let job = current {
+                agentWorkLink(job, heading: job.state == .running ? "Arbejder nu" : job.state == .queued ? "I kø" :
+                    job.state == .paused ? "På pause" : "Har brug for din hjælp",
+                    icon: job.state == .running ? "waveform" : "clock", tint: palette.cyan)
+            }
+            if let job = result {
+                agentWorkLink(job, heading: job.resultsChecked ? "Seneste bekræftede resultat" : "Seneste svar",
+                              icon: job.resultsChecked ? "checkmark.seal.fill" : "text.bubble",
+                              tint: job.resultsChecked ? palette.green : palette.iris)
+            }
+            NavigationLink {
+                PhoneAgentTasksView(owner: bot.id, api: api)
+            } label: {
+                HStack {
+                    Label("Alle opgaver", systemImage: "list.bullet")
+                    Spacer()
+                    if !approvals.isEmpty {
+                        Text("\(approvals.count) afventer dit ja").foregroundStyle(palette.warning)
+                    }
+                    Image(systemName: "chevron.right").accessibilityHidden(true)
+                }
+                .font(.subheadline.weight(.semibold)).foregroundStyle(palette.cyan)
+                .frame(minHeight: 44).contentShape(Rectangle())
+            }.buttonStyle(MusePress())
+        }
+        .animation(reduceMotion || calmMotion ? nil : .easeInOut(duration: 0.2), value: current?.id)
+    }
+
+    private func agentWorkLink(_ job: AgentRecord, heading: String, icon: String, tint: Color) -> some View {
+        NavigationLink {
+            PhoneAgentTaskDetail(id: job.id, owner: job.owner)
+        } label: {
+            HStack(spacing: 12) {
+                Image(systemName: icon).foregroundStyle(tint).frame(width: 24).accessibilityHidden(true)
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(heading).font(.subheadline.bold()).foregroundStyle(tint)
+                    Text(job.goal).font(.headline).lineLimit(2).foregroundStyle(palette.text)
+                    if job.state == .running, let plan = job.verifiedPlanProgress, plan.total > 0 {
+                        ProgressView(value: Double(plan.done), total: Double(plan.total)).tint(tint)
+                            .accessibilityLabel("Bekræftede trin")
+                            .accessibilityValue("\(plan.done) af \(plan.total)")
+                    }
+                    Text(job.state == .completed ? job.answer : job.message)
+                        .font(.subheadline).foregroundStyle(palette.secondary).lineLimit(2)
+                }.frame(maxWidth: .infinity, alignment: .leading)
+                Image(systemName: "chevron.right").font(.caption.bold()).foregroundStyle(tint).accessibilityHidden(true)
+            }
+            .multilineTextAlignment(.leading).frame(minHeight: 44).padding(.vertical, 6)
+            .contentShape(Rectangle()).accessibilityElement(children: .combine)
+        }.buttonStyle(MusePress())
+    }
+
     @ViewBuilder private func agentUtilities(_ bot: VillageBot) -> some View {
-        FadedSecondaryButton("Chat", icon: "bubble.left") { villageChatBot = bot }
+        FadedSecondaryButton("Chat", icon: FadedActionSymbol.chat) { villageChatBot = bot }
         FadedSecondaryButton("Profil", icon: "person.crop.circle") { localBot = bot }
     }
 
@@ -1070,7 +1132,7 @@ import PhoneAgentCore
             .accessibilityLabel("Åbn computer for \(bot.name)")
         FadedSecondaryButton("Profil", icon: "person.crop.circle") { localBot = bot }
             .accessibilityLabel("Åbn profil for \(bot.name)")
-        FadedSecondaryButton("Chat", icon: "bubble.left") { villageChatBot = bot }
+        FadedSecondaryButton("Chat", icon: FadedActionSymbol.chat) { villageChatBot = bot }
             .accessibilityLabel("Chat med \(bot.name)")
     }
 
@@ -1186,7 +1248,7 @@ import PhoneAgentCore
                 if !quests.isEmpty {
                     FadedSectionLabel("Seneste opgaver")
                     ForEach(quests.prefix(3)) { quest in
-                        Text(quest.title + " · " + questStatus(quest.state)).font(.subheadline)
+                        Text(quest.title + (offline ? " · Sidst set · " : " · ") + questStatus(quest.state)).font(.subheadline).privacySensitive()
                     }
                 }
                 if palette.isDark {

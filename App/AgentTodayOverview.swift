@@ -1,4 +1,5 @@
 import EventKit
+import PhoneAgentCore
 import SwiftUI
 import UIKit
 
@@ -26,6 +27,47 @@ import UIKit
             .navigationTitle("Dagens overblik")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { Button("Luk") { dismiss() } }
+        }
+    }
+}
+
+@MainActor private struct TodayDecisions: View {
+    let owner: UUID
+    @ObservedObject private var agent = PhoneAgentCoordinator.shared
+    @State private var selected: AgentRecord?
+
+    var body: some View {
+        let mine = agent.records.filter { $0.owner == owner }
+        let pending = [AgentRecord.State.awaitingApproval, .needsHelp, .paused].flatMap { state in
+            mine.filter { $0.state == state }
+        }
+        if !pending.isEmpty {
+            DisclosureGroup {
+                ForEach(pending, id: \.id) { task in
+                    Button { selected = task } label: {
+                        HStack(spacing: 12) {
+                            Image(systemName: task.state == .awaitingApproval ? "hand.raised" :
+                                task.state == .paused ? "pause.circle" : "questionmark.circle")
+                            VStack(alignment: .leading, spacing: 3) {
+                                Text(task.state == .awaitingApproval ? "Godkendelse" :
+                                    task.state == .paused ? "På pause" : "Spørgsmål").font(.caption.bold())
+                                Text(task.userRequest).lineLimit(2).foregroundStyle(.primary)
+                            }
+                            Spacer()
+                            Image(systemName: "chevron.right").font(.caption)
+                        }.frame(minHeight: 48).contentShape(Rectangle())
+                    }.buttonStyle(.plain)
+                }
+            } label: {
+                Label("Kræver din opmærksomhed · \(pending.count)", systemImage: "tray.full")
+                    .font(.subheadline.weight(.semibold)).frame(minHeight: 44)
+            }
+            .sheet(item: $selected) { task in
+                NavigationStack {
+                    PhoneAgentTaskDetail(id: task.id, owner: owner)
+                        .toolbar { Button("Luk") { selected = nil } }
+                }
+            }
         }
     }
 }
@@ -158,6 +200,7 @@ import UIKit
                     MuseChoice(title: "Fortsæt din dagsplan", icon: "sun.max", height: 75)
                 }.buttonStyle(MusePress())
             }
+            if isTodaySelected { TodayDecisions(owner: ownerID).id(ownerID) }
             if let nextAction { nextActionCard(nextAction) }
             DayPlanEntry(owner: ownerID)
             phoneSection(.calendar, state: events, empty: emptyText(for: .calendar), row: eventRow)

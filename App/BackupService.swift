@@ -33,7 +33,7 @@ import Foundation
         var videoOutbox: [String: [VideoOutboxItem]]
         var villageBirths: [UUID: Date]?
         var villageMemorials: [VillageMemorial]?
-        var codeBotTabs: [CodeBotTab]?
+        var codeBotTabs: [CodeBotInstalledTab]?
     }
 
     private enum Preference: Codable {
@@ -257,7 +257,7 @@ import Foundation
               try encoder.encode(snapshot.sessions).count <= 8_388_608 else { throw Failure.tooLarge }
         let sessionIDs = Set(snapshot.sessions.map { $0.id.uuidString })
         guard sessionIDs.count == snapshot.sessions.count,
-              (snapshot.codeBotTabs.map { CodeBotTabLibrary.valid($0) } ?? true),
+              (snapshot.codeBotTabs.map { CodeBotTabLibrary.valid($0.map(\.current)) && $0.allSatisfy { tab in tab.previous?.isValid != false } } ?? true),
               Set(snapshot.bots.map(\.id)).count == snapshot.bots.count,
               Set((snapshot.villageMemorials ?? []).map(\.id)).count == (snapshot.villageMemorials?.count ?? 0),
               (snapshot.villageMemorials ?? []).allSatisfy({ $0.name.count <= 100 && $0.role.count <= 100 }),

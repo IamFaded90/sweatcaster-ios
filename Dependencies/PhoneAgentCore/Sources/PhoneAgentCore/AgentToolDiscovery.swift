@@ -87,7 +87,7 @@ public enum AgentToolDiscovery {
         return reordered
     }
 
-    public static let spec = AgentToolSpec("tool_help", "Læs argumenter til op til seks tilgængelige værktøjer. Input er værktøjsnavne eller JSON med query (søgeord) eller queries (liste af delopgaver).")
+    public static let spec = AgentToolSpec("tool_help", "Forklar hvilke værktøjer du kan bruge uden at udføre handlingerne. Læs argumenter til op til seks tilgængelige værktøjer. Input er værktøjsnavne eller JSON med query (søgeord) eller queries (liste af delopgaver).")
 
     private struct DiscoveryQuery: Decodable { let query: String?; let queries: [String]? }
 
@@ -124,6 +124,19 @@ public enum AgentToolDiscovery {
         guard let tool = tokens.lazy.compactMap({ token in available.first { $0.name == token } }).first else { return "" }
         let empty = tool.allowsEmptyQuery ? " Empty query = input \"\"." : ""
         return "\n\(tool.name) · \(tool.summary)" + empty
+    }
+
+    // A standalone question about the catalogue grants no access to the data behind it.
+    public static func asksAboutCalendarTools(_ text: String) -> Bool {
+        guard text.utf8.count <= 256 else { return false }
+        let question = text.lowercased().split(whereSeparator: \.isWhitespace).joined(separator: " ")
+        return question.range(of: #"^(?:hvad kan du(?: gøre)? (?:med|i)|hvilke (?:værktøjer|funktioner) (?:har du|kan du bruge) til) (?:min kalender|kalenderen|mine aftaler)[ ?!.]*$"#, options: .regularExpression) != nil
+    }
+
+    public static func asksAboutToolsOnly(_ text: String) -> Bool {
+        if asksAboutCalendarTools(text) { return true }
+        let question = text.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        return question.range(of: #"^(?:hvilke (?:værktøjer|funktioner) (?:kan du bruge|har du|har jeg adgang til)|hvad kan du gøre)(?: (?:til|med|i) [\p{L} 0-9-]{1,60})?\??$"#, options: .regularExpression) != nil
     }
 
     /// Shared by the phone's help lookup and the actual execution catalog.
@@ -322,4 +335,264 @@ public final class AgentToolVectorCache: @unchecked Sendable {
         entries.setObject(Entry(result), forKey: key, cost: result.count * MemoryLayout<Float>.stride)
         return result
     }
+}
+
+/// One schema for discovery, encoding and decoding. The original, validated
+/// argument stays in the journal. MCP cannot replace it by an equivalent-looking
+/// string (for example changing a calendar destination or a document ID).
+public extension AgentToolSpec {
+    var fields: Fields { Fields(self) }
+}
+
+extension AgentToolSpec {
+    public struct Fields: Sendable {
+        public let field: String
+        public let days: Int?
+        public let requiresURL: Bool
+        public let empty: Bool
+        init(_ spec: AgentToolSpec) {
+            days = spec.name == "calendar_list" ? 365 : spec.name == "date" ? 3650 : nil
+            requiresURL = spec.name == "web_read"
+            empty = spec.allowsEmptyQuery || ["reminder_list","workspace_list","list_pages"].contains(spec.name)
+            switch spec.name {
+            case "date", "calendar_list": field = "days"
+            case "calculator": field = "expression"
+            case "web_read": field = "url"
+            case "contacts_find": field = "name"
+            case "mail_read": field = "messageOrThreadID"
+            case "memory_remember": field = "statement"
+            case "web_search", "memory_search", "task_recall", "mail_find", "reminder_list": field = "query"
+            case "calendar_create": field = "eventJSON"
+            case "reminder_create": field = "reminderJSON"
+            case "document_create": field = "document"
+            case "workspace_read": field = "fileID"
+            default: field = "input"
+            }
+        }
+        public var schema: [String: Any] {
+            var prop: [String: Any] = ["type": "string", "minLength": empty || field == "input" ? 0 : 1]
+            if let days { prop = ["type": "integer", "minimum": -days, "maximum": days] }
+            if requiresURL { prop["format"] = "uri"; prop["pattern"] = "^https://" }
+            return ["type": "object", "properties": [field: prop], "required": [field], "additionalProperties": false]
+        }
+    }
+}
+
+public extension AgentToolSpec {
+    static let publicSearch = AgentToolSpec("web_search", "Søg på nettet efter aktuelle fakta, vejr, priser eller åbningstider. input: søgeord fra brugerens opgave.", textFields: ["query","search"])
+    static let localScript = AgentToolSpec("run_javascript", "Bearbejd data lokalt og gem som ny fil. Input JSON: name, code (JavaScript), input eller fileID fra workspace_list. Ingen net/systemadgang.", changesData: true)
+
+    /// Presentation metadata only. An entry here never confers access.
+    enum Kind { case introspection, read, change, handoff }
+    var kind: Kind {
+        switch name {
+        case AgentToolDiscovery.spec.name, "receipt_read", "find_tools": return .introspection
+        case "open_images", "open_song", "open_workspace", "open_browser", "open_arcade": return .handoff
+        default: return changesData ? .change : .read
+        }
+    }
+    var receiptEligible: Bool { kind == .read || kind == .change }
+    func available(to policy: AgentToolPolicy, web: Bool, mail: Bool) -> Bool {
+        guard policy.allows(name) else { return false }
+        switch AgentToolPolicy.location(name) {
+        case .local: return true
+        case .internet: return name == "connected_read" || web
+        case .mailbox: return mail
+        }
+    }
+
+    var domain: String {
+        if let group = AgentToolPolicy.group(name) { return group.lowercased() }
+        switch name {
+        case "open_browser": return "web"
+        case "date": return "kalender"
+        case "calculator": return "beregning"
+        case "workspace_read_many", "save_note", "open_workspace": return "filer"
+        case "open_images", "open_song", "create_song", "analyze_music", "review_result", "job_status": return "medier"
+        default: return "andet"
+        }
+    }
+}
+
+extension AgentToolDiscovery {
+    // Conservative character budget for tool descriptions only, not a token estimate.
+    static func fitsSinglePass(_ tools: [AgentToolSpec]) -> Bool {
+        tools.count <= 5 || tools.reduce(0) { $0 + $1.name.count + $1.summary.count + 3 } <= 4_000
+    }
+
+    enum Escalation: String {
+        case catalogTooLarge, multiStepDependent, repeatedToolError, invalidReplyTwice
+        var hint: String {
+            switch self {
+            case .catalogTooLarge: return "Jeg finder de relevante værktøjer på iPhone."
+            case .multiStepDependent: return "Jeg finder næste trin ud fra det forrige resultat."
+            case .repeatedToolError: return "Opslaget mislykkedes igen. Vælg en anden kilde eller fortsæt senere."
+            case .invalidReplyTwice: return "Modellen gav to ugyldige svar. Vælg en anden lokal model og fortsæt."
+            }
+        }
+    }
+
+    public static let domainRules = """
+    Vælg ét relevant område til brugerens opgave. Svar kun med {"domain":"områdets navn"}.
+    Vælg kun fra listen. Ved flere trin vælg området for det første nødvendige opslag.
+    Dato, regnestykker og aktuelle oplysninger kræver opslag. Vælg området selv om et id mangler.
+    Vælg "ingen" ved almindelig samtale, fravalg og spørgsmål om hvad du kan uden at du skal gøre det.
+    Intet udføres i dette trin.
+    """
+    static func domainPrompt(_ tools: [AgentToolSpec], request: String) -> String {
+        let groups = Dictionary(grouping: tools.filter { $0.name != spec.name }, by: \.domain)
+        let index = groups.keys.sorted().map { key in
+            key + ": " + (groups[key] ?? []).map(\.name).joined(separator: ", ")
+        }.joined(separator: "\n")
+        return index + "\nBrugerens opgave:\n" + String(request.prefix(1500))
+    }
+
+    /// This answer selects documentation, never a tool call, route or permission.
+    static func domainChoice(_ raw: String, allowed: [AgentToolSpec]) -> String? {
+        guard raw.utf8.count <= 256,
+              let object = try? JSONDecoder().decode([String:String].self, from: Data(raw.utf8)),
+              object.count == 1, let domain = object["domain"],
+              domain == "ingen" || allowed.contains(where: { $0.domain == domain }) else { return nil }
+        return domain
+    }
+
+    static let maxDetailedTools = 8
+    static func compactDescriptions(_ ordered: [AgentToolSpec], domain: String?,
+                                    required: Set<String>, described: Set<String>, goals: [String] = []) -> String {
+        // A conversational first pass needs no tool menu. Required reads and
+        // explicit requests for tool help still take precedence over this hint.
+        if domain == "ingen", required.isEmpty, described.isEmpty {
+            return "Svar direkte uden opslag ved almindelig samtale. Hvis der mangler grundlag, så bed om det."
+        }
+        // Keep dependency edges and requested help visible across domain boundaries.
+        let priority = ordered.filter { required.contains($0.name) }
+            + ordered.filter { described.contains($0.name) && !required.contains($0.name) }
+        let targets = goals.compactMap { name in ordered.first { $0.name == name } }
+        let sources = Set(targets.flatMap(\.inputSources))
+        let choice = targets + ordered.filter { sources.contains($0.name) && !$0.changesData }
+            + ordered.filter { $0.domain == domain }
+        let helpers = ordered.filter { $0.name == spec.name }
+        var seen = Set<String>()
+        let ranked = (helpers + priority + choice + ordered).filter { seen.insert($0.name).inserted }
+        let count = min(maxDetailedTools, max(5, priority.count + helpers.count + choice.count))
+        let full = Set(ranked.prefix(count).map(\.name))
+        return ranked.map { tool -> String in
+            guard full.contains(tool.name) else { return tool.name }
+            return tool.name + ": " + tool.summary + (tool.approval ? " Kræver godkendelse." : "")
+        }.joined(separator: "\n")
+    }
+}
+
+/// One set of built-in contracts. Each runner receives only the operations
+/// it can actually execute. Per-user connections and permissions are applied later.
+public enum AgentToolCatalog {
+    public static let reminderTitleLimit = 160
+    public static let pages: [AgentToolSpec] = [
+        .init("list_pages", "Vis listen over bottens sider og deres id'er. Input: tom tekst. Tjek emnet før oprettelse."),
+        .init("get_page", "Vis en bestemt side eller et dashboard med indhold og version. Input: sidens id fra list_pages."),
+        .init("create_page", "Lav en ny side med overblik efter list_pages. JSON: id (slug), title, content (summary, kpis, charts, tables), valgfri refresh_prompt. Brug opgavens kilder.", changesData: true, approval: true, inputSources: ["list_pages"]),
+        .init("update_page", "Ret en eksisterende sides indhold efter get_page. JSON: id, expected_version, content (summary, kpis, charts, tables). Historikken bevares.", changesData: true, approval: true, inputSources: ["get_page"]),
+        .init("set_page_schedule", "Slå automatisk opdatering af en side til eller fra efter get_page. JSON: id, expected_version, enabled, interval_minutes, update_prompt. Kræver godkendelse.", changesData: true, approval: true, inputSources: ["get_page"])
+    ]
+
+    public static let phone: [AgentToolSpec] = [
+        AgentToolDiscovery.spec,
+        .init("connected_read", "Læs en oversigt hos en tilsluttet tjeneste. Kun med den valgte kontos læseadgang til denne AI."),
+        .init("date", "Dato/klokkeslæt. input: helt antal dage fra nu, fx 0 eller 1."),
+        AgentToolSpec.calculator,
+        AgentSourceAccess.listSpec, AgentSourceAccess.readSpec, AgentSourceAccess.sourceSpec, AgentSharedDocumentSearch.spec,
+        .init("receipt_read", "Vis en tidligere kvittering eller et helt bekræftet resultat fra samme opgave. JSON: id (UUID), offset (tegn som tekst, fx 0)."),
+        .init("document_create", "Gem et nyt dokument. input: tekst, eller JSON med text og valgfri title. Manglende titel dannes fra opgaven. Originaler bevares.", changesData: true),
+        .init("memory_search", "Find tidligere gemte oplysninger. input: søgeord."),
+        .init("task_recall", "Find hvad du tidligere lavede for brugeren i opgavehistorikken. Input: søgeord. Historikken beviser ikke aktuel status."),
+        .init("memory_remember", "Husk et kort udsagn, som brugeren udtrykkeligt beder om at huske. input: udsagnet.", changesData: true),
+        .init("calendar_list", "Læs kalenderen én dag. input: antal dage fra nu (0=i dag)."),
+        .init("reminder_list", "Læs uafsluttede påmindelser. input: søgeord eller tom tekst."),
+        .init("contacts_find", "Find en kontakt på iPhone. input: personens navn."),
+        .init("mail_find", "Vis en liste over mails efter afsender eller emne. Input: søgeord. Giver id'er. Hele teksten kræver mail_read."),
+        .init("mail_read", "Åbn og læs en hel mail eller tråd fra en bestemt afsender. Input: mail-id eller thread:<id> fra mail_find. Læs særskilt delte bilag med source_read.", inputSources: ["mail_find"]),
+        .init("calendar_create", "Opret kalenderaftale. input JSON: title, start, end (ISO8601), location samt calendarID, sourceID, calendarName, sourceName fra calendar_list. Kontoen indgår i godkendelsen.", changesData: true, approval: true, inputSources: ["calendar_list"]),
+        .init("reminder_create", "Opret påmindelse. input JSON: title (højst \(reminderTitleLimit) tegn), due (ISO8601) samt calendarID, sourceID, calendarName, sourceName fra reminder_list. Kontoen indgår i godkendelsen.", changesData: true, approval: true, inputSources: ["reminder_list"]),
+        AgentToolSpec.publicSearch,
+        .init("web_read", "Læs en offentlig salgsside/kilde. input: præcis HTTPS-URL fra web_search eller brugerens opgave. Login omgås ikke.", inputSources: ["web_search"], textFields: ["url"]),
+        CardSaleEvidence.identitySpec, CardSaleEvidence.salesSpec,
+        .init("parcel_status", "Slå en Proshop-ordre eller PostNord-pakke op i godkendt mail. JSON: order eller tracking fra opgave eller foto. Spørg ved flere pakker."),
+        .init("parcel_follow", "Følg en pakke og giv besked ved ændringer efter godkendelse. JSON: receiptID fra parcel_status, trackingID, accountID.", changesData: true, approval: true, inputSources: ["parcel_status"]),
+        AgentToolSpec.localScript,
+        .init("follow_up", "Følg op med brugeren på et bestemt tidspunkt i appen. JSON: date (ISO8601), text. Kræver godkendelse.", changesData: true, approval: true)
+    ] + pages
+
+    public enum ChatID: String, Codable, CaseIterable, Sendable {
+        case findTools = "find_tools", context = "working_context"
+        case listFiles = "workspace_list", readFile = "workspace_read", readFiles = "workspace_read_many", saveNote = "save_note", shortcuts = "shortcut_list"
+        case song = "open_song", images = "open_images", browser = "open_browser", workspace = "open_workspace"
+        case arcade = "open_arcade"
+        case web = "web_search"
+        case capabilities = "inspect_capabilities"
+        case startSong = "create_song", jobStatus = "job_status"
+        case script = "run_javascript"
+        case audioAnalysis = "analyze_music"
+        case visualReview = "review_result"
+        case watchCreate = "watch_create", watchList = "watch_list"
+
+        /// Shared capabilities keep their existing contracts. Chat-only actions
+        /// are not advertised to the phone planner or exposed as MCP endpoints.
+        public var spec: AgentToolSpec {
+            switch self {
+            case .web: return .publicSearch
+            case .listFiles: return AgentSourceAccess.listSpec
+            case .readFile: return AgentSourceAccess.readSpec
+            case .script: return .localScript
+            case .findTools: return AgentToolSpec(rawValue, "Find relevante værktøjer; input er emnet")
+            case .context: return AgentToolSpec(rawValue, "Læs det aktuelle arbejdsvalg")
+            case .readFiles: return AgentToolSpec(rawValue, "Læs op til tre kilder i ét kald; input er en JSON-liste af UUID’er fra workspace_list", inputSources: [AgentSourceAccess.listSpec.name])
+            case .saveNote: return AgentToolSpec(rawValue, "Gem en kort note i arbejdsrummet; input er teksten (højst 2400 UTF-8 bytes)", changesData: true, replaySafe: false)
+            case .shortcuts: return AgentToolSpec(rawValue, "Vis denne agents registrerede iPhone-genveje")
+            case .song: return AgentToolSpec(rawValue, "Klargør Sangstudiet; input er musikbeskrivelsen", replaySafe: false)
+            case .arcade: return AgentToolSpec(rawValue, "Åbn Arkaden med brugerens egne filtre. Input ignoreres.", replaySafe: false)
+            case .images: return AgentToolSpec(rawValue, "Klargør billedstudiet; input er beskrivelsen", replaySafe: false)
+            case .browser: return AgentToolSpec(rawValue, "Åbn agentbrowseren; input er opgaven", replaySafe: false)
+            case .workspace: return AgentToolSpec(rawValue, "Åbn agentens arbejdsrum; input er opgaven", replaySafe: false)
+            case .capabilities: return AgentToolSpec(rawValue, "Mål tilgængelige modeller, PC, tjenester og iPhone-RAM; input er tomt")
+            case .startSong: return AgentToolSpec(rawValue, "Start den sang/remix brugeren har bedt om; bruger original anmodning og valgt Sangstudie-placering", changesData: true, replaySafe: false)
+            case .jobStatus: return AgentToolSpec(rawValue, "Læs denne agents faktiske sangjob og resultater")
+            case .audioAnalysis: return AgentToolSpec(rawValue, "Mål den valgte sangs faktiske lyd: tempo, niveau og puls. Ingen genre-gæt fra titlen")
+            case .visualReview: return AgentToolSpec(rawValue, "Se det valgte resultatbillede eller tre videobilledprøver mod brugerens krav")
+            case .watchCreate: return AgentToolSpec(rawValue, "Overvåg brugerens udtrykkelige HTTPS-link, eller giv besked når denne agents seneste sangjob er færdigt", changesData: true, replaySafe: false)
+            case .watchList: return AgentToolSpec(rawValue, "Læs denne agents overvågninger og seneste hændelser")
+
+            }
+        }
+
+        // The text adapter accepts one UUID. Its optional batch handler
+        // takes a JSON array, unlike the core loop's comma-separated input.
+        public var title: String {
+            self == .readFile ? "Læs én fil. Input er filens UUID fra workspace_list." : spec.summary
+        }
+        public var isHandoff: Bool { spec.kind == .handoff }
+        public var changesFiles: Bool { self == .saveNote || self == .script }
+        public var isLocalWorkspace: Bool {
+            switch self {
+            case .listFiles, .readFile, .readFiles, .saveNote: true
+            default: false
+            }
+        }
+
+        public var workspacePermission: String? {
+            switch self {
+            case .listFiles, .readFile, .script: spec.name
+            case .readFiles: AgentSourceAccess.readSpec.name
+            case .saveNote: "document_create"
+            default: nil
+            }
+        }
+    }
+
+    public static let chat = ChatID.allCases.map(\.spec)
+
+    /// Inventory only. Permission checks use the specific runner's subset.
+    public static let all: [AgentToolSpec] = {
+        let shared = Set(phone.map(\.name))
+        return phone + chat.filter { !shared.contains($0.name) }
+    }()
 }

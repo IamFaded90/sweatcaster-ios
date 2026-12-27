@@ -30,6 +30,7 @@ import UIKit
     }
 }
 @MainActor struct PCVideoGenerationView: View {
+    @Environment(\.pcBotTools) private var scope
     let api: LiveAPI?
     let initialPrompt: String
     var showsVeoLink = true
@@ -39,7 +40,77 @@ import UIKit
     var body: some View {
         PCVideoGenerationSession(api: api, prompt: $prompt, requestedPhotos: $requestedPhotos, showsVeoLink: showsVeoLink)
             .id(api?.queueTargetID)
+            .id(scope?.owner)
             .onAppear { if prompt.isEmpty { prompt = initialPrompt } }
+            .onChange(of: api?.queueTargetID) { prompt = ""; requestedPhotos = nil }
+            .onChange(of: scope?.owner) { prompt = ""; requestedPhotos = nil }
+    }
+}
+
+/// The still is prepared locally. Only the existing explicit submit action can upload it.
+@MainActor struct StudioPCMotionPanel: View {
+    @Environment(\.pcBotTools) private var scope
+    let api: LiveAPI?
+    let image: CGImage
+    @Binding var busy: Bool
+    @Binding var prompt: String
+    @State private var prepared: Data?
+    @State private var failed = false
+
+    var body: some View {
+        Group {
+            if api == nil {
+                Label("Par din PC under Forbindelser for at bruge Wan og AnimateDiff.", systemImage: "desktopcomputer")
+            } else if let prepared {
+                PCVideoGenerationSession(api: api, prompt: $prompt, requestedPhotos: .constant(1),
+                                         showsVeoLink: false, motionImage: prepared, motionPhoto: image, motionBusy: $busy)
+                    .id(api?.queueTargetID)
+                    .id(scope?.owner)
+            } else if failed {
+                Text("Fotoet kunne ikke klargøres. Vælg et andet billede.")
+            } else {
+                ProgressView("Klargør foto…")
+            }
+        }
+        .task(id: ObjectIdentifier(image)) {
+            prepared = nil
+            failed = false
+            guard image.width > 0, image.height > 0 else { failed = true; return }
+            let scale = min(1.0, 1024.0 / CGFloat(max(image.width, image.height)))
+            let size = CGSize(width: max(1, (CGFloat(image.width) * scale).rounded()),
+                              height: max(1, (CGFloat(image.height) * scale).rounded()))
+            let format = UIGraphicsImageRendererFormat()
+            format.scale = 1
+            format.opaque = true
+            let jpeg = UIGraphicsImageRenderer(size: size, format: format).jpegData(withCompressionQuality: 0.85) { _ in
+                UIImage(cgImage: image).draw(in: CGRect(origin: .zero, size: size))
+            }
+            guard !Task.isCancelled else { return }
+            do {
+                guard (1...1_000_000).contains(jpeg.count) else { throw APIError.input }
+                try AssistantMediaCheck.image(bytes: jpeg)
+                prepared = jpeg
+            } catch { failed = true }
+        }
+    }
+}
+
+// Scoped to one view identity (PC and bot). No image bytes, picker tokens or disk writes.
+struct StudioVideoModeDraft: Equatable {
+    var prompt: String
+    var seed = ""
+    var steps: Int?
+    var cfg: Double?
+    var preview = false
+    var aspect = "auto"
+
+    func compatible(with mode: PCStudioVideoCatalog.Mode, customAspect: Bool) -> Self {
+        var result = self
+        if mode.sampling == nil { result.seed = "" }
+        if mode.sampling?.adjustable != true { result.steps = nil; result.cfg = nil }
+        if mode.quickPreview != true { result.preview = false }
+        if !customAspect { result.aspect = "auto" }
+        return result
     }
 }
 
@@ -49,9 +120,15 @@ import UIKit
     @Binding var prompt: String
     @Binding var requestedPhotos: Int?
     let showsVeoLink: Bool
+    var motionImage: Data? = nil
+    // Same downsampled photo used to prepare motionImage. Never uploaded twice.
+    var motionPhoto: CGImage? = nil
+    var motionBusy: Binding<Bool> = .constant(false)
+    @State private var motionJobID: UUID?
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.fadedPalette) private var palette
     @State private var selected = ""
+    @State private var modeDrafts: [String: StudioVideoModeDraft] = [:]
     @State private var catalog: PCStudioVideoCatalog?
     @State private var job: PCStudioVideoJob?
     @State private var notice: String?
@@ -62,6 +139,11 @@ import UIKit
     @State private var missingReceipt = false
     @State private var dismissReceipt = false
     @State private var quickPreview = false
+    @State private var aspect = "auto"
+    @State private var seedInput = ""
+    @State private var customSteps: Int?
+    @State private var customCFG: Double?
+    @State private var cancelling = false
     @State private var photos: [PhotosPickerItem] = []
     @State private var preparedPhotos: [PhotosPickerItem] = []
     @State private var prepared: [Data] = []
@@ -75,7 +157,11 @@ import UIKit
     @State private var player: AVPlayer?
     @State private var file: URL?
     @State private var previewRatio: CGFloat = 16.0 / 10.0
-    @AppStorage("studio.video.source") private var videoSource = "iPhone"
+    @AppStorage("studio.video.source") private var savedSource = "iPhone"
+    private var videoSource: String {
+        get { motionImage == nil ? savedSource : "PC" }
+        nonmutating set { if motionImage == nil { savedSource = newValue } }
+    }
     @FocusState private var editing: Bool
 
     private struct Poll: Equatable {
@@ -105,6 +191,9 @@ import UIKit
         if receiptUnavailable { return "Appen kunne ikke læse det gemte job. Opdatér status før du starter igen." }
         if loading { return "Kontrollerer modeller på PC’en." }
         guard let mode, mode.ready else { return "Vælg en videomodel, der er klar på PC’en." }
+        if mode.sampling != nil, !seedInput.isEmpty, parsedSeed == nil {
+            return "Skriv et helt seed fra 0 til 9007199254740991, eller lad feltet stå tomt."
+        }
         if idea.isEmpty { return "Skriv, hvad der skal ske i videoen." }
         if idea.count > 1_000 { return "Forkort beskrivelsen til højst 1.000 tegn." }
         if loadingPhotos || preparedPhotos != photos { return "Klargør billederne." }
@@ -113,14 +202,15 @@ import UIKit
     }
 
     private var activeImages: [Data] {
+        if let motionImage { return [motionImage] }
         if let continuationFrame, mode?.photos == 1, photos.isEmpty { return [continuationFrame] }
         return prepared
     }
 
-    var body: some View {
+    private var fullStudio: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: FadedSpacing.m) {
-                MuseIllustratedHeader("Fra idé til film.", pose: .video)
+                FadedSectionLabel("Fra idé til film")
                 sourcePicker
                 if videoSource == "iPhone" {
                     PhoneVideoPanel(prompt: $prompt, pcAvailable: api != nil,
@@ -164,7 +254,7 @@ import UIKit
             .frame(maxWidth: 560)
             .frame(maxWidth: .infinity)
         }
-        .background { MuseStudioBackground() }
+        .background { FadedBackground(variant: .studio) }
         .foregroundStyle(palette.text)
         .scrollDismissesKeyboard(.interactively)
         .navigationTitle("Videostudie")
@@ -173,7 +263,16 @@ import UIKit
             Button("Opdatér modeller og status", systemImage: "arrow.clockwise") { refresh += 1 }
                 .labelStyle(.iconOnly).disabled(api == nil || loading || submitting != nil)
         }
+    }
+
+    var body: some View {
+        Group {
+            if motionImage != nil { motionControls }
+            else { fullStudio }
+        }
+        .onChange(of: locked || cancelling) { _, value in motionBusy.wrappedValue = value }
         .onDisappear {
+            motionBusy.wrappedValue = false
             submitting?.cancel()
             clearFile()
         }
@@ -189,7 +288,7 @@ import UIKit
             preparedPhotos = []
             prepared = []
         }
-        .onChange(of: selected) { quickPreview = false }
+        .onChange(of: selected) { old, new in switchDraft(from: old, to: new) }
         .confirmationDialog("Luk det uafklarede forsøg?", isPresented: $dismissReceipt, titleVisibility: .visible) {
             Button("Luk forsøget", role: .destructive) { forgetMissingReceipt() }
             Button("Behold og tjek igen", role: .cancel) {}
@@ -201,6 +300,129 @@ import UIKit
         .task(id: poll) { if let poll { await watch(poll.id) } }
     }
 
+    private func switchDraft(from old: String, to new: String) {
+        if !old.isEmpty {
+            modeDrafts[old] = StudioVideoModeDraft(prompt: prompt, seed: seedInput, steps: customSteps,
+                                                  cfg: customCFG, preview: quickPreview, aspect: aspect)
+        }
+        guard let mode, mode.id == new else { return }
+        // A new model starts from the current idea for easy comparisons.
+        // On return, preserve even an intentionally blank description.
+        let draft = (modeDrafts[new] ?? StudioVideoModeDraft(prompt: prompt))
+            .compatible(with: mode, customAspect: catalog?.customAspect == true)
+        prompt = draft.prompt
+        seedInput = draft.seed
+        customSteps = draft.steps
+        customCFG = draft.cfg
+        quickPreview = draft.preview
+        aspect = draft.aspect
+    }
+
+    private var formatPicker: some View {
+        Picker("Billedformat", selection: $aspect) {
+            Text("Auto").tag("auto")
+            Text("Høj").tag("portrait")
+            Text("1:1").tag("square")
+            Text("Bred").tag("wide")
+        }.pickerStyle(.segmented).disabled(locked)
+    }
+
+    private var motionControls: some View {
+        VStack(alignment: .leading, spacing: FadedSpacing.m) {
+            HStack {
+                Text("Model").font(.subheadline.weight(.medium))
+                Spacer()
+                Button("Opdatér modeller og status", systemImage: "arrow.clockwise") { refresh += 1 }
+                    .labelStyle(.iconOnly).frame(minWidth: 44, minHeight: 44)
+                    .disabled(loading || locked || cancelling)
+            }
+            if loading { ProgressView("Tjekker PC’en…") }
+            if let notice { FadedToast(notice, tone: .info) }
+            if let pendingReceipt { pendingCard(pendingReceipt) }
+            if job?.state == .working || pendingReceipt != nil {
+                FadedDetailText("Du kan lukke Giv liv. Find jobbet igen i Videostudiet under PC.")
+            }
+            if let job, pendingReceipt == nil {
+                if motionJobID == UUID(uuidString: job.id) {
+                    jobCard
+                } else {
+                    DisclosureGroup("Tidligere video på PC · " + job.statusTitle) {
+                        if let original = submittedPrompt(job) { Text(original).lineLimit(3) }
+                        jobCard
+                    }
+                }
+            }
+            if let catalog, pendingReceipt == nil, job?.state != .working {
+                let choices = matchingModes(in: catalog)
+                if choices.isEmpty {
+                    FadedDetailText("PC’en tilbyder endnu ikke Wan eller AnimateDiff til ét billede.")
+                } else {
+                    Menu {
+                        Picker("Videomodel", selection: $selected) {
+                            ForEach(choices) { option in
+                                Text(option.title + (option.ready ? "" : " · Ikke klar")).tag(option.id)
+                            }
+                        }
+                    } label: {
+                        HStack {
+                            Text(motionModelName).font(.body.weight(.medium))
+                            Spacer()
+                            Image(systemName: "chevron.down").font(.subheadline)
+                        }
+                        .padding(.horizontal, 12).frame(minHeight: 46)
+                        .foregroundStyle(palette.text)
+                        .background(palette.inputFill.opacity(0.55), in: .rect(cornerRadius: 14))
+                        .overlay(RoundedRectangle(cornerRadius: 14).strokeBorder(palette.secondary.opacity(0.38)))
+                    }
+                    .accessibilityLabel("Videomodel").accessibilityValue(motionModelName)
+                    .disabled(locked)
+                    if let mode {
+                        if let motionPhoto {
+                            HStack(alignment: .top, spacing: 10) {
+                                cameraTile(.slowZoomIn, motion: .closer, photo: motionPhoto)
+                                cameraTile(.pan, motion: .pan, photo: motionPhoto)
+                            }.disabled(locked)
+                        }
+                        HStack {
+                            TextField("Hvad skal bevæge sig?", text: $prompt, axis: .vertical)
+                                .lineLimit(1...5).focused($editing)
+                            Button("Redigér", systemImage: "pencil") { editing = true }
+                                .labelStyle(.iconOnly).frame(minWidth: 44, minHeight: 44)
+                        }
+                        .foregroundStyle(palette.text).padding(.leading, 12)
+                        .background(palette.inputFill.opacity(0.55), in: .rect(cornerRadius: 14))
+                        .overlay(RoundedRectangle(cornerRadius: 14).strokeBorder(palette.secondary.opacity(0.38)))
+                        .disabled(locked)
+                        DisclosureGroup("Indstillinger") {
+                            FadedDetailText(modelGuide(mode))
+                            if catalog.customAspect == true { formatPicker }
+                            if let defaults = mode.sampling { samplerControls(defaults) }
+                        }.disabled(locked)
+                        FadedDetailText("Foto og beskrivelse sendes til din PC ved start.")
+                        StudioMotionAction(action: submit).disabled(!canSubmit)
+                        if let submitBlocker, !idea.isEmpty || !mode.ready { FadedDetailText(submitBlocker) }
+                    }
+                }
+            }
+        }
+    }
+
+    private var motionModelName: String {
+        switch selected {
+        case "wan-image": "Wan 2.1"
+        case "wan22-image": "Wan 2.2"
+        case "animatediff": "AnimateDiff"
+        default: mode?.title ?? "Vælg model"
+        }
+    }
+
+    private func cameraTile(_ preset: StudioCameraPreset, motion: StudioPhotoMotion, photo: CGImage) -> some View {
+        let active = StudioCameraPreset.detected(in: prompt) == preset
+        return StudioMotionChoice(image: photo, motion: motion, selected: active) {
+            prompt = active ? StudioCameraPreset.removingCameraPhrases(from: prompt) : preset.applying(to: prompt)
+        }.accessibilityHint("Tilføj eller fjern kameraforslaget i beskrivelsen.")
+    }
+
     private var sourcePicker: some View {
         MuseStudioDevice(onPC: Binding(
             get: { videoSource == "PC" },
@@ -210,6 +432,9 @@ import UIKit
     }
 
     private func matchingModes(in catalog: PCStudioVideoCatalog) -> [PCStudioVideoCatalog.Mode] {
+        if motionImage != nil {
+            return catalog.modes.filter { $0.photos == 1 && ["wan-image", "wan22-image", "animatediff"].contains($0.id) }
+        }
         guard let requestedPhotos else { return catalog.modes }
         return catalog.modes.filter { $0.photos == requestedPhotos }
     }
@@ -226,6 +451,34 @@ import UIKit
         requestedPhotos = count
         if let catalog { chooseMode(in: catalog) }
         videoSource = "PC"
+    }
+
+    private var parsedSeed: UInt64? {
+        guard let value = UInt64(seedInput), value <= 9_007_199_254_740_991 else { return nil }
+        return value
+    }
+
+    private func samplerControls(_ defaults: PCStudioVideoCatalog.Mode.Sampling) -> some View {
+        DisclosureGroup("Avanceret") {
+            VStack(alignment: .leading, spacing: FadedSpacing.s) {
+                TextField("Seed · tomt felt giver et nyt tal", text: $seedInput)
+                    .keyboardType(.numberPad).textFieldStyle(.fadedTask)
+                if defaults.adjustable {
+                    Stepper("Trin · \(customSteps ?? defaults.steps)", value: Binding(
+                        get: { customSteps ?? defaults.steps }, set: { customSteps = $0 }
+                    ), in: 1...40)
+                    Stepper("CFG · \((customCFG ?? defaults.cfg).formatted())", value: Binding(
+                        get: { customCFG ?? defaults.cfg }, set: { customCFG = $0 }
+                    ), in: 1.0...12.0, step: 0.5)
+                } else {
+                    FadedDetailText("Modellen bruger \(defaults.steps) faste trin og CFG \(defaults.cfg.formatted()).")
+                }
+                Button("Brug modellens standard") {
+                    seedInput = ""; customSteps = nil; customCFG = nil
+                }
+            }
+        }
+        .disabled(locked)
     }
 
     private func generationForm(_ catalog: PCStudioVideoCatalog) -> some View {
@@ -264,6 +517,9 @@ import UIKit
                 TextField("Hvad skal der ske i videoen?", text: $prompt, axis: .vertical)
                     .lineLimit(3...6).textFieldStyle(.fadedTask).focused($editing)
                 FadedDetailText("Beskriv motiv, bevægelse og kamera. Du godkender før afsendelse.")
+                VideoPromptTranslator(text: $prompt)
+                if catalog.customAspect == true { formatPicker }
+                if let defaults = mode?.sampling { samplerControls(defaults) }
                 StudioVideoPromptCoach(prompt: $prompt, photoCount: mode?.photos ?? 0, rendering: submitting != nil)
                 StudioCameraPresetPicker(prompt: $prompt, disabled: locked)
                 if let mode, mode.photos > 0 {
@@ -319,7 +575,7 @@ import UIKit
                     .disabled(locked)
                 }
                 Button(usesQuickPreview ? "Lav kort prøve på PC" : "Lav video på PC", systemImage: "play.fill", action: submit)
-                    .buttonStyle(MuseStudioButtonStyle())
+                    .buttonStyle(FadedButtonStyle(kind: .primary))
                     .disabled(!canSubmit)
                 if submitting != nil, !loadingPreview { ProgressView("Sender til PC’en…") }
                 else if let submitBlocker { FadedDetailText(submitBlocker) }
@@ -330,7 +586,8 @@ import UIKit
     private func modelGuide(_ mode: PCStudioVideoCatalog.Mode) -> String {
         switch mode.id {
         case "ltx-text", "ltx-image": "Brug LTX til en hurtig prøve af motiv og bevægelse."
-        case "wan22-text", "wan22-image": "Wan 2.2 giver højere opløsning og kan tage flere minutter. Brug LTX til hurtigt at afprøve bevægelsen."
+        case "wan22-text", "wan22-image": "Wan 2.2 giver højere opløsning og kan tage flere minutter."
+        case "wan-image": "Wan 2.1 giver bevægelse i motivet. Beskriv én tydelig handling."
         case "wan-frames": "De to billeder bruges som start og slut. Beskriv bevægelsen imellem dem."
         case "animatediff": "Egner sig til at give et stillbillede lidt bevægelse."
         default: "Brug én tydelig handling for at give modellen et præcist mål."
@@ -356,6 +613,24 @@ import UIKit
                         FadedDetailText(jobStatusNotice ?? job.message ?? (job.stage == "loading"
                             ? "Første klip kan bruge ekstra tid på at læse videomodellen og tekstmodellen ind."
                             : "Jobbet kører på PC’en. Du kan vende tilbage til det her."))
+                        if let api, job.phase != "stopping" {
+                            Button(cancelling ? "Stopper…" : "Annuller video", role: .destructive) {
+                                guard !cancelling else { return }
+                                cancelling = true
+                                Task {
+                                    defer { cancelling = false }
+                                    do {
+                                        try pcBotTools?.require("create_video", on: api.queueTargetID)
+                                        try pcBotTools?.require("studio_video_status", on: api.queueTargetID)
+                                        let updated = try await api.cancelStudioVideo(job.id)
+                                        guard self.job?.id == job.id, self.job?.state == .working else { return }
+                                        accept(updated, to: api)
+                                    } catch {
+                                        notice = "Stop er ikke bekræftet. Tjek PC-køen."
+                                    }
+                                }
+                            }.disabled(cancelling || locked)
+                        }
                     case .failed:
                         FadedSectionLabel(job.statusTitle)
                         FadedDetailText(job.message ?? "Videojobbet blev afbrudt eller udløb på PC’en. Tjek ComfyUI, og prøv igen.")
@@ -363,6 +638,15 @@ import UIKit
                             FadedSecondaryButton("Brug beskrivelsen igen", icon: "arrow.uturn.left") { prompt = original }
                         }
                     case .ready:
+                        if let seed = job.seed {
+                            Text("Seed · " + String(seed)).font(.caption.monospacedDigit()).textSelection(.enabled)
+                            if let steps = job.renderSteps, let cfg = job.cfg {
+                                FadedDetailText("\(steps) trin · CFG \(cfg.formatted())")
+                            }
+                            if job.mode == selected, mode?.sampling != nil {
+                                Button("Genbrug seed") { seedInput = String(seed) }
+                            }
+                        }
                         FadedSectionLabel(submittedReceipt(job)?.preview == true ? "Din korte prøve er klar" : job.statusTitle)
                         if let duration = job.verifiedSeconds {
                             FadedDetailText(String(format: "%.1f sek. · kontrolleret videofil", duration))
@@ -374,7 +658,7 @@ import UIKit
                             VideoPlayer(player: player).aspectRatio(previewRatio, contentMode: .fit).frame(maxHeight: 420)
                                 .clipShape(RoundedRectangle(cornerRadius: FadedRadius.medium))
                             StudioFrameTimeline(file: file, player: player).id(file)
-                            if let target = catalog?.modes.first(where: { $0.ready && $0.photos == 1 }) {
+                            if motionImage == nil, let target = catalog?.modes.first(where: { $0.ready && $0.photos == 1 }) {
                                 Button("Brug dette øjeblik til næste scene", systemImage: "photo.on.rectangle") {
                                     player.pause()
                                     prepareContinuation(from: file, at: player.currentTime().seconds, target: target.id)
@@ -400,7 +684,7 @@ import UIKit
                             ProgressView("Henter video til forhåndsvisning…")
                         } else {
                             Button("Hent og forhåndsvis", systemImage: "play.rectangle") { loadVideo(job.id) }
-                                .buttonStyle(MuseStudioButtonStyle())
+                                .buttonStyle(FadedButtonStyle(kind: .primary))
                                 .disabled(submitting != nil)
                         }
                         if let original = submittedReceipt(job), original.preview == true, mode?.quickPreview == true {
@@ -480,7 +764,7 @@ import UIKit
             guard reloadID == request else { return }
             catalog = current
             chooseMode(in: current)
-            if receipt == nil, !receiptUnavailable, let id = current.lastJob {
+            if motionImage == nil, receipt == nil, !receiptUnavailable, let id = current.lastJob {
                 await checkExactJob(id, to: api)
             }
         } catch is CancellationError {
@@ -525,13 +809,22 @@ import UIKit
         guard canSubmit, let api, let mode else { return }
         editing = false
         let next = PCStudioVideoReceipt(id: UUID(), prompt: idea, started: .now, preview: usesQuickPreview ? true : nil)
-        let input = PCStudioVideoInput(id: next.wireID, mode: mode.id, prompt: next.prompt, photos: activeImages, preview: next.preview)
+        let input = PCStudioVideoInput(id: next.wireID, mode: mode.id, prompt: next.prompt, photos: activeImages, preview: next.preview,
+                                       aspect: catalog?.customAspect == true && aspect != "auto" ? aspect : nil,
+                                       seed: mode.sampling == nil ? nil : parsedSeed,
+                                       steps: mode.sampling?.adjustable == true ? customSteps : nil,
+                                       cfg: mode.sampling?.adjustable == true ? customCFG : nil)
         do {
             try receipts.begin(next, for: api.queueTargetID)
         } catch {
             notice = "Dit jobnummer kunne ikke gemmes. Opdatér status før du starter igen."
             AppDiagnostics.record(error)
             return
+        }
+        if motionImage != nil {
+            clearFile()
+            job = nil
+            motionJobID = next.id
         }
         send(input, tracking: next, to: api)
     }
@@ -667,7 +960,7 @@ import UIKit
                 UserDefaults.standard.set(Array(active), forKey: key)
             }
         }
-        guard wasActive else { return }
+        guard wasActive, result.phase != "cancelled" else { return }
         let kind = result.state == .ready ? "video" : "video-failed"
         let title = result.state == .ready ? "Din video er klar" : "Videoen blev ikke færdig"
         Task { await JobNotifications.shared.completed(kind: kind, server: target, id: result.id, title: title) }
@@ -946,6 +1239,14 @@ extension LiveAPI {
         guard receipt.ok else { throw APIError.malformed }
     }
 
+    func cancelStudioVideo(_ id: String) async throws -> PCStudioVideoJob {
+        guard let requested = UUID(uuidString: id) else { throw APIError.input }
+        let result: PCStudioVideoJob = try await moduleJSON("studio-video/\(id)/cancel",
+            upload: Data("{}".utf8), timeout: 35, maximumBytes: 8_000)
+        guard UUID(uuidString: result.id) == requested else { throw APIError.malformed }
+        return result
+    }
+
     func studioVideo(_ id: String) async throws -> PCStudioVideoJob {
         guard let requested = UUID(uuidString: id) else { throw APIError.input }
         let job: PCStudioVideoJob = try await moduleJSON("studio-video/\(id)", timeout: 18, maximumBytes: 8_000)
@@ -1217,5 +1518,129 @@ private struct PCStudioMeshInput: Encodable {
     private func report(_ error: Error) {
         if case APIError.http(_, let problem) = error, let message = problem?.message { notice = message }
         else { notice = "PC’en svarede ikke. Opdatér status, og prøv igen." }
+    }
+}
+
+
+/// Paired PC only. The server lists no prompts, local paths or private Lumi jobs.
+@MainActor struct PCStudioHistory: View {
+    private struct Listing: Decodable { let jobs: [PCStudioVideoJob] }
+    let api: LiveAPI
+    let queueOnly: Bool
+    var visibleIDs: (Set<String>) -> Void = { _ in }
+    @Environment(\.scenePhase) private var phase
+    @Environment(\.pcBotTools) private var scope
+    @State private var jobs: [PCStudioVideoJob] = []
+    @State private var issue: String?
+    @State private var activeID: String?
+    @State private var file: URL?
+    @State private var player: AVPlayer?
+    @State private var refresh = UUID()
+    @State private var expanded = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: FadedSpacing.s) {
+            if !jobs.isEmpty || issue != nil {
+                HStack {
+                    FadedSectionLabel(queueOnly ? "PC · Videokø" : "Videoer på PC")
+                    Spacer()
+                    Button("Opdatér", systemImage: "arrow.clockwise") { issue = nil; refresh = UUID() }
+                        .labelStyle(.iconOnly)
+                }
+                if let issue { FadedDetailText(issue) }
+                ForEach(Array(jobs.prefix(expanded ? 100 : 5)), id: \.id) { job in
+                    HStack {
+                        Image(systemName: "film")
+                        VStack(alignment: .leading) {
+                            Text(job.mode).font(.headline)
+                            Text(job.statusTitle).font(.caption)
+                            if let created = job.createdAt {
+                                Text(Date(timeIntervalSince1970: created), format: .dateTime.day().month().hour().minute())
+                                    .font(.caption)
+                            }
+                        }
+                        Spacer()
+                        if job.state == .ready {
+                            Button("Afspil", systemImage: "play.circle") { act(job) }
+                        } else if job.state == .working, job.phase != "stopping" {
+                            Button("Stop", role: .destructive) { act(job) }
+                        }
+                    }.disabled(activeID != nil)
+                }
+                if jobs.count > 5 {
+                    Button(expanded ? "Vis færre" : "Vis flere") { expanded.toggle() }
+                }
+                if let player, let file {
+                    VideoPlayer(player: player).aspectRatio(16/9, contentMode: .fit)
+                    ShareLink(item: file) { Label("Gem eller del", systemImage: "square.and.arrow.up") }
+                }
+            }
+        }
+        .buttonStyle(.borderless)
+        .task(id: "\(api.queueTargetID)-\(refresh)-\(phase)") {
+            guard phase == .active, scope?.owner != VillageBot.lumiID else { return }
+            repeat {
+                do {
+                    try scope?.require("studio_video_status", on: api.queueTargetID)
+                    let result: Listing = try await api.moduleJSON("studio-video/history", timeout: 30, maximumBytes: 160_000)
+                    try Task.checkCancellation()
+                    jobs = result.jobs.filter { job in
+                        guard UUID(uuidString: job.id) != nil else { return false }
+                        if !queueOnly { return job.state == .ready }
+                        let wan = job.mode.hasPrefix("ti2v_") || job.mode.hasPrefix("t2v_")
+                        return job.state == .working || (wan && job.state == .failed && (job.createdAt ?? 0) > Date.now.timeIntervalSince1970 - 3600)
+                    }
+                } catch is CancellationError { return }
+                catch {
+                    if !Task.isCancelled { issue = "Videolisten kunne ikke opdateres. Tjek PC-broen." }
+                    return
+                }
+                if !queueOnly { return }
+                do { try await Task.sleep(for: .seconds(6)) } catch { return }
+            } while !Task.isCancelled
+        }
+        .onChange(of: jobs.map(\.id), initial: true) { _, ids in visibleIDs(Set(ids)) }
+        .onDisappear { activeID = nil; clearPreview() }
+        .onChange(of: api.queueTargetID) { _, _ in
+            activeID = nil; jobs = []; issue = nil; clearPreview()
+        }
+    }
+
+    private func clearPreview() {
+        player?.pause()
+        player = nil
+        if let file { try? Media(url: file, demo: false).discardTemporaryCopy() }
+        file = nil
+    }
+
+    private func act(_ job: PCStudioVideoJob) {
+        guard activeID == nil else { return }
+        activeID = job.id
+        issue = nil
+        Task {
+            defer { if activeID == job.id { activeID = nil } }
+            do {
+                try scope?.require("studio_video_status", on: api.queueTargetID)
+                if job.state == .working {
+                    try scope?.require("create_video", on: api.queueTargetID)
+                    _ = try await api.cancelStudioVideo(job.id)
+                    refresh = UUID()
+                } else {
+                    let result = try await api.studioVideoFile(job.id)
+                    var retained = false
+                    defer { if !retained { try? Media(url: result, demo: false).discardTemporaryCopy() } }
+                    try await AssistantMediaCheck.media(at: result, video: true, expectedDuration: job.verifiedSeconds)
+                    guard activeID == job.id else { return }
+                    clearPreview()
+                    retained = true
+                    file = result
+                    let playback = AVPlayer(url: result)
+                    player = playback
+                    playback.play()
+                }
+            } catch {
+                if activeID == job.id { issue = job.state == .working ? "Stop er ikke bekræftet." : "Videoen kunne ikke hentes." }
+            }
+        }
     }
 }

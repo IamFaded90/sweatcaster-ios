@@ -27,6 +27,7 @@ final class CastAppModel: NSObject, ObservableObject, @preconcurrency GCKSession
     @Published var playbackPosition: Double = 0
     @Published var playbackDuration: Double = 0
     @Published var receiverVolume: Double = 0.5
+    @Published private var selectedResumeID: String?
     @Published var hasSession = false
     @Published var receiverMuted = false
     @Published var hasSubtitleTracks = false
@@ -72,9 +73,8 @@ final class CastAppModel: NSObject, ObservableObject, @preconcurrency GCKSession
             }
         }
     }
-    var pendingAutoCast: VideoCandidate?
-    var pendingAutoCastDate: Date?
-    var pendingAutoCastPosition: Double = 0
+    var tvChoice = CastTVChoice<VideoCandidate>()
+    var pendingAutoCast: VideoCandidate? { tvChoice.pending?.video }
     private var resumePositions: [String: Double] = [:]
     private var confirmedPlayback: (video: VideoCandidate, position: Double, duration: Double)?
     private var lastPersistedProgressKey: String?
@@ -128,6 +128,140 @@ final class CastAppModel: NSObject, ObservableObject, @preconcurrency GCKSession
     }
 
     var castInBackground = false
+
+    // A reconnect is a read, never a cast attempt. Keep it out of load recovery.
+    private var lastReceiver: (attempt: UUID, target: CastReturnTarget)?
+    private var returnAttempt: UUID?
+    private var expectedReturn: CastReturnTarget?
+    private var returnRequest: UUID?
+    private var screenLockRead = UUID()
+    private var returnToken: UUID?
+    private var returnTime: Date?
+    private var returnPosition: Double?
+    var observingReturn: Bool { returnAttempt == attemptID }
+    var returnObservedAt: Date? { observingReturn ? returnTime : nil }
+
+    var receiverTarget: CastReturnTarget? {
+        guard let frame = filmFrame,
+              let media = GCKCastContext.sharedInstance().sessionManager.currentCastSession?.remoteMediaClient?.mediaStatus,
+              let tags = media.mediaInformation?.customData as? [String: String],
+              let raw = tags["fadedaiAttempt"], let token = UUID(uuidString: raw),
+              let route = confirmedMediaRoute, videoConfirmed(by: token)?.title == frame.source.title
+        else { return nil }
+        return CastReturnTarget(token: token, source: frame.source, route: route)
+    }
+
+    var returnConfirmed: Bool {
+        guard observingReturn else {
+            guard let prior = lastReceiver, prior.attempt == attemptID else { return true }
+            return prior.target.matches(receiverTarget)
+        }
+        guard let stamp = returnTime, (0..<45).contains(Date().timeIntervalSince(stamp)),
+              let expectedReturn, expectedReturn.matches(receiverTarget),
+              let media = GCKCastContext.sharedInstance().sessionManager.currentCastSession?.remoteMediaClient?.mediaStatus
+        else { return false }
+        return (media.playerState == .playing) == isPlaying
+    }
+
+    func inspectTV(token: UUID? = nil) {
+        let prior = lastReceiver?.attempt == attemptID ? lastReceiver?.target : nil
+        let candidate = prior ?? receiverTarget
+        screenLockRead = UUID()
+        returnAttempt = attemptID
+        returnToken = token ?? prior?.token ?? sentAttempt ?? candidate?.token
+        expectedReturn = candidate
+        returnTime = nil
+        returnPosition = nil
+        returnRequest = nil
+        checkingReceiver = nil
+        resetReceiverProbes()
+        loadStarted = nil
+        needsStatusCheck = true
+        canRetryCast = false
+        castFeedback = "Tjekker status på TV."
+        CastLibraryBridge.update(self)
+        if !castInBackground { readTVStatus() }
+    }
+
+    private func returnUnavailable() {
+        returnTime = nil
+        returnRequest = nil
+        needsStatusCheck = true
+        canRetryCast = true
+        castFeedback = nil
+        status = "Filmen er ikke bekræftet på dette TV. Tjek TV igen."
+        CastLibraryBridge.update(self)
+    }
+
+    func invalidateTVRead() {
+        if observingReturn { returnRequest = nil }
+    }
+
+    private func readTVStatus() {
+        guard observingReturn, returnRequest == nil, !castInBackground else { return }
+        let manager = GCKCastContext.sharedInstance().sessionManager
+        guard let session = manager.currentCastSession, let client = session.remoteMediaClient else {
+            hasSession = false
+            returnUnavailable()
+            return
+        }
+        let request = UUID()
+        returnRequest = request
+        let initial = expectedReturn ?? receiverTarget
+        let attempt = attemptID
+        Task { @MainActor [weak self] in
+            let ok: Bool
+            do { try await FilmStatusCheck().verify(client); ok = true }
+            catch { ok = false }
+            guard let self, self.attemptID == attempt, self.observingReturn,
+                  self.returnRequest == request, !self.castInBackground else { return }
+            self.returnRequest = nil
+            if ok, manager.currentCastSession === session, session.remoteMediaClient === client,
+               let initial, self.returnToken == initial.token, let ended = client.mediaStatus,
+               ended.playerState == .idle, ended.idleReason == .finished,
+               initial.source.session == ObjectIdentifier(session), initial.source.mediaID == ended.mediaSessionID,
+               initial.source.itemID == UInt(ended.currentItemID),
+               let tags = ended.mediaInformation?.customData as? [String: String],
+               tags["fadedaiAttempt"] == initial.token.uuidString,
+               let video = self.videoConfirmed(by: initial.token) {
+                self.clearResume(for: video)
+                self.cancelCastRecovery()
+                self.isPlaying = false
+                self.playbackPosition = 0
+                self.playbackDuration = 0
+                CastLibraryBridge.update(self)
+                return
+            }
+            guard ok, manager.currentCastSession === session, session.remoteMediaClient === client,
+                  let target = self.receiverTarget, initial?.matches(target) != false,
+                  self.returnToken == target.token, let frame = self.filmFrame,
+                  let media = client.mediaStatus, let info = media.mediaInformation,
+                  let video = self.videoConfirmed(by: target.token),
+                  let position = CastResumePoint.confirmedTime(frame.position, duration: info.streamDuration)
+            else { self.returnUnavailable(); return }
+
+            self.expectedReturn = target
+            self.lastReceiver = (self.attemptID, target)
+            self.returnTime = .now
+            self.returnPosition = frame.position
+            self.hasSession = true
+            self.deviceName = session.device.friendlyName
+            self.nowPlayingTitle = frame.source.title
+            self.isPlaying = media.playerState == .playing
+            self.currentAttemptIsPlaying = target.token == self.attemptID && self.isPlaying
+            self.receiverVolume = Double(session.currentDeviceVolume)
+            self.receiverMuted = session.currentDeviceMuted
+            self.hasSubtitleTracks = info.mediaTracks?.contains(where: { $0.type == .text }) ?? false
+            self.needsStatusCheck = false
+            self.canRetryCast = false
+            self.castFeedback = nil
+            self.recordPlaybackPosition(reported: position, estimate: nil, duration: info.streamDuration,
+                                        confirmedTarget: target.token == self.attemptID)
+            self.confirmedPlayback = (video, position, self.playbackDuration)
+            self.savePlaybackProgress(force: true)
+            CastLibraryBridge.update(self, verifiedReturn: true)
+        }
+    }
     let castBackground = CastBackgroundMode()
 
     func prepareForScreenLock() {
@@ -138,10 +272,12 @@ final class CastAppModel: NSObject, ObservableObject, @preconcurrency GCKSession
               let session = GCKCastContext.sharedInstance().sessionManager.currentCastSession,
               let client = session.remoteMediaClient, let video = retryTarget?.video else { return }
         let id = attemptID
+        let lockRead = UUID()
+        screenLockRead = lockRead
         castBackground.start { [weak self] in
             // The Cast SDK may suspend its connection immediately. Never issue a LOAD here.
             do { try await FilmStatusCheck().verify(client) } catch { return }
-            guard !Task.isCancelled, let self, self.attemptID == id,
+            guard !Task.isCancelled, let self, self.attemptID == id, self.screenLockRead == lockRead,
                   GCKCastContext.sharedInstance().sessionManager.currentCastSession === session,
                   session.remoteMediaClient === client,
                   let media = client.mediaStatus, media.adBreakStatus == nil,
@@ -159,30 +295,39 @@ final class CastAppModel: NSObject, ObservableObject, @preconcurrency GCKSession
     }
 
     func enteredBackground() {
+        castInBackground = true
+        let preparing = !observingReturn && retryTarget != nil && (loadStarted != nil || castFeedback != nil)
+        let interrupted = tvChoice.interrupt(attempt: &attemptID, sent: sentAttempt, preparing: preparing)
+        returnRequest = nil
+        returnTime = nil
         savePlaybackProgress(force: true)
         transferMeter?.beginBackground()
-        castInBackground = true
         resetReceiverProbes()
         checkingReceiver = nil
-        guard pendingAutoCast == nil, retryTarget != nil else { return }
-        if sentAttempt == attemptID {
-            needsStatusCheck = true
-            loadStarted = nil
-        } else if castFeedback != nil {
-            // Invalidate pending format probes or delayed retries before iOS suspends us.
-            attemptID = UUID()
+        if interrupted {
+            // No receiver command was sent. Do not retain a target for retry or stop a session.
+            retryTarget = nil
             loadStarted = nil
             castFeedback = nil
-            canRetryCast = true
-            status = "Klargøringen blev afbrudt. Prøv igen, mens appen er åben."
+            canRetryCast = false
+            needsStatusCheck = false
+            status = "TV-valget blev afbrudt. Vælg filmen og TV igen."
+            return
+        }
+        if sentAttempt == attemptID, retryTarget != nil {
+            needsStatusCheck = true
+            loadStarted = nil
         }
     }
 
     func refreshAfterReconnect() {
-        guard !castInBackground else { return }
-        if sentAttempt == attemptID, retryTarget != nil {
-            checkReceiver(for: attemptID)
-        } else {
+        guard !castInBackground, pendingAutoCast == nil else { return }
+        screenLockRead = UUID()
+        if observingReturn {
+            inspectTV(token: returnToken)
+        } else if lastReceiver?.attempt == attemptID || sentAttempt == attemptID || receiverTarget != nil {
+            inspectTV()
+        } else if pendingAutoCast == nil && retryTarget == nil {
             refreshRemote()
         }
     }
@@ -213,7 +358,7 @@ final class CastAppModel: NSObject, ObservableObject, @preconcurrency GCKSession
     }
 
     func checkReceiver(for id: UUID, timedOut: Bool = false) {
-        guard id == attemptID, sentAttempt == id, checkingReceiver == nil, !castInBackground else { return }
+        guard !observingReturn, id == attemptID, sentAttempt == id, checkingReceiver == nil, !castInBackground else { return }
         let manager = GCKCastContext.sharedInstance().sessionManager
         guard let session = manager.currentCastSession, let client = session.remoteMediaClient else {
             statusUnavailable()
@@ -284,6 +429,10 @@ final class CastAppModel: NSObject, ObservableObject, @preconcurrency GCKSession
     }
 
     func retryCast() {
+        if observingReturn {
+            inspectTV(token: returnToken)
+            return
+        }
         resetReceiverProbes()
         if needsStatusCheck {
             let context = GCKCastContext.sharedInstance()
@@ -300,7 +449,7 @@ final class CastAppModel: NSObject, ObservableObject, @preconcurrency GCKSession
     }
 
     func recoverCast(_ id: UUID) {
-        guard id == attemptID, let target = retryTarget, !castInBackground else { return }
+        guard !observingReturn, id == attemptID, let target = retryTarget, !castInBackground else { return }
         castBackground.stop()
         endPhoneRelay()
         checkingReceiver = nil
@@ -328,7 +477,7 @@ final class CastAppModel: NSObject, ObservableObject, @preconcurrency GCKSession
         castFeedback = "Prøver igen…"
         addDiagnostic("Automatisk Cast-genforsøg \(retryCount) af 2.")
         DispatchQueue.main.asyncAfter(deadline: .now() + Double(retryCount)) {
-            guard self.attemptID == retryID else { return }
+            guard !self.castInBackground, self.attemptID == retryID else { return }
             self.startCast(target.video, initialPosition: target.position, preferences: self.castLoadPreferences)
         }
     }
@@ -346,8 +495,7 @@ final class CastAppModel: NSObject, ObservableObject, @preconcurrency GCKSession
         needsStatusCheck = false
         directAttemptOnly = false
         castLoadPreferences = CastLoadPreferences()
-        pendingAutoCast = nil
-        pendingAutoCastDate = nil
+        tvChoice.pending = nil
         loadStarted = nil
         castFeedback = nil
         canRetryCast = false
@@ -484,6 +632,7 @@ final class CastAppModel: NSObject, ObservableObject, @preconcurrency GCKSession
     /// mirroring `rememberSuccessfulCast`.
     func clearHistoryAndRecentCasts() {
         history.removeAll()
+        selectedResumeID = nil
         recentCasts.removeAll()
         persist(recentCasts, key: "recentCasts")
     }
@@ -492,6 +641,7 @@ final class CastAppModel: NSObject, ObservableObject, @preconcurrency GCKSession
     /// checkpoint is dropped too, so the position is not saved again
     /// on the next progress update.
     func clearResumePositions() {
+        selectedResumeID = nil
         resumePositions.removeAll()
         persist(resumePositions, key: "resumePositions")
         confirmedPlayback = nil
@@ -499,14 +649,38 @@ final class CastAppModel: NSObject, ObservableObject, @preconcurrency GCKSession
         lastPersistedProgressPosition = 0
     }
 
-    func castRecent(_ item: RecentCast) {
+    /// Capture the receiver shown to the user. A device picker only selects
+    /// the device. It never schedules a cast on some later connection.
+    var resumeReceiver: ObjectIdentifier? {
+        guard hasSession, let session = GCKCastContext.sharedInstance().sessionManager.currentCastSession,
+              session.remoteMediaClient != nil else { return nil }
+        return ObjectIdentifier(session)
+    }
+
+    func castRecent(_ item: RecentCast, position expected: Double?, receiver: ObjectIdentifier?) {
+        guard pendingAutoCast == nil, !canRetryCast, castFeedback == nil, !needsStatusCheck,
+              recentCasts.contains(where: { $0.id == item.id && $0.video == item.video && $0.castAt == item.castAt }),
+              savedCastPosition(for: item.video) == expected else {
+            status = "Afspilningen har ændret sig. Vælg filmen igen."
+            return
+        }
+        guard let receiver, resumeReceiver == receiver else {
+            if expected != nil { selectedResumeID = item.id }
+            let context = GCKCastContext.sharedInstance()
+            context.discoveryManager.startDiscovery()
+            context.presentCastDialog()
+            return
+        }
+        selectedResumeID = nil
         cancelResumePrompt()
         prepareRoutes(for: item.video)
-        let position = savedCastPosition(for: item.video) ?? 0
+        let position = expected ?? 0
         startCast(item.video, initialPosition: position, preferences: .init(keepVolume: position > 0))
     }
 
     var lastResumableCast: (item: RecentCast, position: Double)? {
+        if let selectedResumeID, let selected = recentCasts.first(where: { $0.id == selectedResumeID }),
+           let position = savedCastPosition(for: selected.video) { return (selected, position) }
         for item in recentCasts {
             if let position = savedCastPosition(for: item.video) { return (item, position) }
         }
@@ -516,6 +690,7 @@ final class CastAppModel: NSObject, ObservableObject, @preconcurrency GCKSession
     private func rememberSuccessfulCast() {
         guard recordedRecentAttempt != attemptID, let target = retryTarget else { return }
         recordedRecentAttempt = attemptID
+        selectedResumeID = nil
         let item = RecentCast(video: target.video, castAt: Date(), receiverAttempt: attemptID)
         recentCasts.removeAll { $0.id == item.id }
         recentCasts.insert(item, at: 0)
@@ -559,8 +734,16 @@ final class CastAppModel: NSObject, ObservableObject, @preconcurrency GCKSession
         cast(next)
     }
 
-    func refreshRemote() {
+    func refreshRemote(tick: Date? = nil) {
         guard !castInBackground, checkingReceiver == nil else { return }
+        if pendingAutoCast != nil, UIApplication.shared.applicationState != .active { return }
+        if observingReturn {
+            guard returnRequest == nil, let stamp = returnTime else { return }
+            if !returnConfirmed || filmFrame?.position != returnPosition || Date().timeIntervalSince(stamp) >= 30 {
+                readTVStatus()
+            }
+            return
+        }
         currentAttemptIsPlaying = false
         defer { filmLaunch.refresh() }
         let session = GCKCastContext.sharedInstance().sessionManager.currentCastSession
@@ -571,21 +754,16 @@ final class CastAppModel: NSObject, ObservableObject, @preconcurrency GCKSession
             if connectedNow { checkReceiver(for: attemptID) }
             return
         }
-        if pendingAutoCast != nil, CastReceiverCheck.pendingExpired(since: pendingAutoCastDate, now: Date()) {
-            pendingAutoCast = nil
-            pendingAutoCastDate = nil
-            pendingAutoCastPosition = 0
+        if let choice = tvChoice.pending, CastReceiverCheck.pendingExpired(since: choice.created, now: Date()) {
+            tvChoice.pending = nil
             castFeedback = nil
             canRetryCast = retryTarget != nil
             status = "Valget af TV udløb. Vælg filmen igen, når du er klar."
         }
         if let session {
-            if let pending = pendingAutoCast {
-                let position = pendingAutoCastPosition
-                pendingAutoCast = nil
-                pendingAutoCastPosition = 0
-                pendingAutoCastDate = nil
-                startCast(pending, initialPosition: position, preferences: castLoadPreferences)
+            if pendingAutoCast != nil {
+                guard let choice = tvChoice.take(attempt: attemptID, tick: tick, now: Date()) else { return }
+                startCast(choice.video, initialPosition: choice.position, preferences: castLoadPreferences)
                 return
             }
             receiverVolume = Double(session.currentDeviceVolume)
@@ -601,6 +779,8 @@ final class CastAppModel: NSObject, ObservableObject, @preconcurrency GCKSession
                 }
                 isPlaying = media.playerState == .playing
                 let confirmedState = isPlaying || media.playerState == .paused
+                if confirmedState, matchesAttempt, let target = receiverTarget,
+                   lastReceiver?.attempt != attemptID { lastReceiver = (attemptID, target) }
                 currentAttemptIsPlaying = retryTarget != nil && receivedAttempt == attemptID && isPlaying
                 if matchesAttempt, confirmedState, let target = retryTarget,
                    media.mediaInformation?.metadata?.string(forKey: kGCKMetadataKeyTitle) == target.video.title {
@@ -820,5 +1000,44 @@ extension Double {
         guard isFinite, self >= 0 else { return "0:00" }
         let seconds = Int(self.rounded())
         return seconds >= 3600 ? String(format: "%d:%02d:%02d", seconds / 3600, (seconds % 3600) / 60, seconds % 60) : String(format: "%d:%02d", seconds / 60, seconds % 60)
+    }
+}
+
+struct CastReturnTarget {
+    let token: UUID
+    let source: FilmReceiverFrame.Source
+    let route: CastMediaRoute
+
+    func matches(_ other: Self?) -> Bool {
+        guard let other else { return false }
+        return token == other.token && route == other.route && source.matchesCastReceiver(other.source)
+    }
+}
+
+/// A picker authorizes one handoff during the same foreground attempt.
+struct CastTVChoice<Video> {
+    struct Pending {
+        let video: Video
+        let position: Double
+        let attempt: UUID
+        let created: Date
+    }
+    var pending: Pending?
+
+    mutating func take(attempt: UUID, tick: Date?, now: Date) -> Pending? {
+        guard let choice = pending, choice.attempt == attempt,
+              (tick ?? now) >= choice.created,
+              !CastReceiverCheck.pendingExpired(since: choice.created, now: now) else { return nil }
+        pending = nil
+        return choice
+    }
+
+    mutating func interrupt(attempt: inout UUID, sent: UUID?, preparing: Bool) -> Bool {
+        let waiting = pending?.attempt == attempt
+        pending = nil
+        guard sent != attempt, waiting || preparing else { return false }
+        // Invalidate callbacks even if the timer already handed off to format probing.
+        attempt = UUID()
+        return true
     }
 }

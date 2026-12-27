@@ -1,3 +1,4 @@
+import CastBrowserFeature
 // Team roster, agent activity and approval shortcuts.
 
 import Foundation
@@ -315,7 +316,7 @@ struct TeamRoster: View {
         }
         .buttonStyle(.plain)
         .contextMenu {
-            Button("Chat", systemImage: "bubble.left") { route = .chat(bot) }
+            Button("Chat", systemImage: FadedActionSymbol.chat) { route = .chat(bot) }
             Button("Se profil", systemImage: "person.crop.circle") { route = .profile(bot) }
             Button("Redigér", systemImage: "pencil") { route = .edit(bot) }
             Button(pinned.contains(bot.id) ? "Fjern favorit" : "Gør til favorit", systemImage: "star") {

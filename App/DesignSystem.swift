@@ -283,6 +283,14 @@ struct FadedBackground: View {
     }
 
     var variant: Variant = .standard
+    @AppStorage(FadedSmokeStyle.key) private var smokeStyle = FadedSmokeStyle.ink
+
+    private var dense: Bool {
+        switch variant {
+        case .standard, .privateChat, .conversation, .pages, .agents, .terminal: true
+        default: false
+        }
+    }
     @Environment(\.accessibilityReduceTransparency) private var opaque
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @AppStorage(AppStorageKeys.qolReduceMotion) private var calmMotion = false
@@ -335,6 +343,22 @@ struct FadedBackground: View {
     }
 
     var body: some View {
+        Group {
+            if opaque || surfaceContrast == .increased || palette.theme == .oled {
+                surface
+            } else if smokeStyle == .ink {
+                palette.background.overlay {
+                    BlueGlassSmoke(dense: dense)
+                        .environment(\.colorScheme, palette.isDark ? .dark : .light)
+                }
+            } else {
+                classicLayer
+            }
+        }
+        .ignoresSafeArea().allowsHitTesting(false).accessibilityHidden(true)
+    }
+
+    private var classicLayer: some View {
         baseLayer
             .overlay {
                 if palette.theme != .oled {
@@ -352,11 +376,10 @@ struct FadedBackground: View {
                 }
             }
             .overlay {
-                // Presets keep their pattern, but must not swallow the motion setting.
-                // Runde E (20D): systemets reducerede bevægelse gælder også
-                // her — røgen er bevægelse og vises ikke, når den er slået til.
+                if smokeStyle == .blue {
+                    BlueGlassSmoke(dense: dense)
+                }
                 if palette.theme == .faded && !opaque && !reduceMotion && !calmMotion && surfaceContrast != .increased {
-                    FadedBlueWallpaper().opacity(0.13)
                     if variant != .standard {
                         RadialGradient(colors: [variant.accent.opacity(palette.isDark ? 0.085 : 0.095), .clear],
                                        center: .topLeading, startRadius: 8, endRadius: 410)
@@ -423,25 +446,6 @@ private struct MusePaperGrain: View {
                 dots.addRect(CGRect(x: x, y: y, width: 0.85, height: 0.65))
             }
             context.fill(dots, with: .color(Color(red: 0.26, green: 0.14, blue: 0.06)))
-        }
-    }
-}
-
-/// The same smoked-glass artwork and motion settings used by Film.
-/// Runde E (20D): røgen er en animeret, gennemsigtig effekt, så den
-/// vises ikke ved systemets reducerede bevægelse eller reducerede
-/// gennemsigtighed — uanset hvilket kaldested der bruger tapetet.
-/// Baggrunden under tapetet (FadedBackground) står tilbage som fast flade.
-struct FadedBlueWallpaper: View {
-    @AppStorage(AppStorageKeys.qolReduceMotion) private var calmMotion = false
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
-
-    var body: some View {
-        if calmMotion || reduceMotion || reduceTransparency {
-            Color.clear
-        } else {
-            BlueGlassSmoke()
         }
     }
 }

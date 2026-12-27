@@ -8,6 +8,18 @@ import PhoneAgentCore
     struct Saved: Codable { var watches: [AssistantWatch] = []; var events: [AssistantWatchEvent] = [] }
     @Published private(set) var saved = Saved()
     private var checking = false
+    // A snapshot predating a local change must not undo the change, even if
+    // the PC reply arrives after the user has left the screen.
+    private var mutating = Set<UUID>()
+    private var watchRevision: UInt64 = 0
+    private func beginMutation(_ id: UUID) throws {
+        guard mutating.insert(id).inserted else { throw AssistantJobError.message("Vent på den igangværende ændring.") }
+        watchRevision &+= 1
+    }
+    private func endMutation(_ id: UUID) {
+        mutating.remove(id)
+        watchRevision &+= 1
+    }
     private var notifying = false
     var checkInProgress: Bool { checking }
     private let file = URL.applicationSupportDirectory.appending(path: "FadedAI/Assistant/watches.json")
@@ -35,7 +47,9 @@ import PhoneAgentCore
         saved.watches.insert(watch, at: 0)
         do { try persist() } catch { saved.watches.removeAll { $0.id == watch.id }; throw error }
         if onPC, let api {
-            do { try await api.putWatch(watch) }
+            try beginMutation(watch.id)
+            defer { endMutation(watch.id) }
+            do { try await api.putWatch(watch, recovery: true) }
             catch { setNotice(watch.id, "PC-oprettelsen kunne ikke bekræftes. Tryk Kontrollér for at genbruge samme id."); throw error }
         }
         return onPC ? "Overvågning registreret på PC’en. Den kører, mens PC-tjenesten er tændt. Hændelser hentes til telefonen."
@@ -72,6 +86,8 @@ import PhoneAgentCore
         if watch.kind == .parcel { try PhoneAgentToolAccess.require("parcel_follow", owner: watch.owner) }
     }
     func toggle(_ watch: AssistantWatch, api: LiveAPI?) async throws {
+        try beginMutation(watch.id)
+        defer { endMutation(watch.id) }
         guard let index = saved.watches.firstIndex(where: { $0.id == watch.id }) else { return }
         var next = saved.watches[index]; next.enabled.toggle()
         if next.enabled { try checkAccess(next) }
@@ -79,7 +95,6 @@ import PhoneAgentCore
             guard let api, api.queueTargetID == next.pcTarget else { throw AssistantJobError.message("Forbind den PC, hvor overvågningen kører, for at ændre den.") }
             try await api.putWatch(next)
         }
-        try Task.checkCancellation()
         guard let current = saved.watches.firstIndex(where: { $0.id == watch.id }) else { return }
         let previous = saved
         next.nextCheck = .distantPast
@@ -87,6 +102,8 @@ import PhoneAgentCore
         do { try persist() } catch { saved = previous; throw error }
     }
     func remove(_ watch: AssistantWatch, api: LiveAPI?) async throws {
+        try beginMutation(watch.id)
+        defer { endMutation(watch.id) }
         if watch.pcTarget != nil {
             guard let api, api.queueTargetID == watch.pcTarget else { throw AssistantJobError.message("Forbind den PC, hvor overvågningen kører, for at slette den.") }
             try await api.removeWatch(watch.id)
@@ -102,6 +119,7 @@ import PhoneAgentCore
     func check(api: LiveAPI?, force: Bool = false) async {
         guard !checking else { return }
         checking = true; defer { checking = false }
+        let revision = watchRevision
         let candidates = saved.watches.filter { $0.enabled && (force || $0.due) }
         var fetchedPC = false
         for watch in candidates {
@@ -110,12 +128,26 @@ import PhoneAgentCore
             do {
                 try checkAccess(watch)
                 if let target = watch.pcTarget {
-                    guard let api, target == api.queueTargetID else { continue }
-                    try await api.putWatch(watch) // Idempotent sync/recovery, never a new watcher.
-                    try Task.checkCancellation()
+                    guard revision == watchRevision, mutating.isEmpty else { continue }
+                    guard let api, target == api.queueTargetID else {
+                        setNotice(watch.id, "PC’en er ikke tilsluttet. Viser sidste kendte status.")
+                        continue
+                    }
                     if !fetchedPC {
-                        let reply = try await api.watchSnapshot()
+                        var reply = try await api.watchSnapshot()
                         try Task.checkCancellation()
+                        guard revision == watchRevision, mutating.isEmpty, target == api.queueTargetID else { continue }
+                        // Recover only interrupted creates. Routine checks never PUT a
+                        // stale enabled flag for an existing watch, including old bridges.
+                        let known = Set(reply.watches.map(\.id))
+                        let missing = candidates.filter { $0.pcTarget == target && !known.contains($0.id) }
+                        for pending in missing {
+                            guard revision == watchRevision, mutating.isEmpty else { break }
+                            try await api.putWatch(pending, recovery: true)
+                        }
+                        if !missing.isEmpty { reply = try await api.watchSnapshot() }
+                        try Task.checkCancellation()
+                        guard revision == watchRevision, mutating.isEmpty, target == api.queueTargetID else { continue }
                         for event in reply.events where !saved.events.contains(where: { $0.id == event.id }) {
                             if saved.watches.contains(where: { $0.id == event.watch && $0.pcTarget == target && $0.owner == event.owner }) {
                                 saved.events.append(event)
@@ -195,6 +227,7 @@ import PhoneAgentCore
                 try persist()
             } catch {
                 if Task.isCancelled { return }
+                guard revision == watchRevision, !mutating.contains(watch.id) else { continue }
                 setNotice(watch.id, error.localizedDescription)
                 if let index = saved.watches.firstIndex(where: { $0.id == watch.id }) {
                     saved.watches[index].nextCheck = .now.addingTimeInterval(900); try? persist()
@@ -254,10 +287,13 @@ struct AssistantWatchSnapshot: Decodable {
     let events: [AssistantWatchEvent]
 }
 extension LiveAPI {
-    func putWatch(_ watch: AssistantWatch) async throws {
+    func putWatch(_ watch: AssistantWatch, recovery: Bool = false) async throws {
         struct Receipt: Decodable { let saved: Bool }
+        let encoded = try JSONEncoder().encode(watch)
+        guard var fields = try JSONSerialization.jsonObject(with: encoded) as? [String:Any] else { throw APIError.malformed }
+        fields["createOnly"] = recovery
         let result: Receipt = try await moduleJSON("assistant-watches/" + watch.id.uuidString.lowercased(),
-            upload: JSONEncoder().encode(watch), timeout: 8)
+            upload: JSONSerialization.data(withJSONObject: fields), timeout: 8)
         guard result.saved else { throw APIError.malformed }
     }
     func removeWatch(_ id: UUID) async throws {

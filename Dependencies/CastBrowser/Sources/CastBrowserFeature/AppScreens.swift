@@ -29,17 +29,6 @@ struct HomeScreen: View {
                 VStack(alignment: .leading, spacing: Style.space) {
                     playback
                     filmSearch
-                    Button { model.selectedTab = .remote } label: {
-                        HStack {
-                            Label("Baggrund på TV", systemImage: "moon.fill")
-                            Spacer()
-                            Image(systemName: "chevron.right").font(.footnote)
-                        }
-                        .frame(minHeight: 44).padding(.horizontal, Style.space)
-                        .filmSurface(radius: 11)
-                    }.buttonStyle(.plain)
-                    history
-                    LibraryProfileContent(store: cinejoyStore, model: model, site: .cinejoy)
                     if let openFilmLibrary {
                         VStack(alignment: .leading, spacing: 0) {
                             Button(action: openFilmLibrary) {
@@ -54,6 +43,8 @@ struct HomeScreen: View {
                             if let filmShelf { filmShelf() }
                         }
                     }
+                    history
+                    LibraryProfileContent(store: cinejoyStore, model: model, site: .cinejoy)
                     filmShortcuts
                     ConnectionCard(model: model, compact: true)
 
@@ -115,7 +106,7 @@ struct HomeScreen: View {
     }
 
     private var resumeItem: (item: RecentCast, position: Double)? {
-        guard !model.hasActiveMedia, !model.canRetryCast, model.castFeedback == nil else { return nil }
+        guard !model.hasActiveMedia, !model.canRetryCast, !model.needsStatusCheck, model.castFeedback == nil else { return nil }
         return model.lastResumableCast
     }
 
@@ -135,9 +126,12 @@ struct HomeScreen: View {
                 ScrollView(.horizontal, showsIndicators: false) {
                     LazyHStack(alignment: .top, spacing: 8) {
                         ForEach(items) { item in
-                            RecentCastTile(item: item, position: model.savedCastPosition(for: item.video)) {
-                                model.castRecent(item)
+                            let position = model.savedCastPosition(for: item.video)
+                            let receiver = model.resumeReceiver
+                            RecentCastTile(item: item, position: position, connected: receiver != nil) {
+                                model.castRecent(item, position: position, receiver: receiver)
                             }
+                            .disabled(model.castFeedback != nil || model.canRetryCast || model.needsStatusCheck)
                         }
                     }
                     .padding(.horizontal, Style.space)
@@ -149,14 +143,20 @@ struct HomeScreen: View {
     @ViewBuilder private var playback: some View {
         if model.hasActiveMedia {
             if let video = model.activeFilm {
+                let receiver = model.resumeReceiver
+                let playing = model.isPlaying
                 FilmPlaybackSpotlight(video: video, position: model.playbackPosition,
                                       duration: model.playbackDuration,
                                       caption: model.isPlaying ? "Spiller på TV" : "Fortsæt på TV",
                                       symbol: model.isPlaying ? "pause.fill" : "play.fill",
-                                      actionTitle: model.isPlaying ? "Pause" : "Fortsæt",
+                                      actionTitle: model.isPlaying ? "Pause på TV" : "Fortsæt på TV",
                                       openRemote: { model.selectedTab = .remote },
                                       openLibrary: openFilmLibrary,
-                                      action: { model.togglePlayback() })
+                                      action: {
+                                          guard let receiver, model.resumeReceiver == receiver,
+                                                model.activeFilm == video, model.isPlaying == playing else { return }
+                                          model.togglePlayback()
+                                      })
             } else {
                 Button { model.selectedTab = .remote } label: {
                     HStack {
@@ -172,18 +172,14 @@ struct HomeScreen: View {
                 }.buttonStyle(.plain)
             }
         } else if let last = resumeItem {
+            let receiver = model.resumeReceiver
+            let destination = receiver == nil ? "Sidst set" : (model.deviceName ?? "TV")
             FilmPlaybackSpotlight(video: last.item.video, position: last.position,
-                                  duration: last.item.video.duration, caption: "Fortsæt på TV",
-                                  symbol: model.hasSession ? "play.fill" : "tv",
-                                  actionTitle: model.hasSession ? "Fortsæt" : "Vælg TV",
+                                  duration: last.item.video.duration, caption: destination + " · " + last.position.clockString,
+                                  symbol: receiver == nil ? "tv" : "play.fill",
+                                  actionTitle: receiver == nil ? "Vælg TV" : "Fortsæt på TV",
                                   openRemote: nil, openLibrary: openFilmLibrary) {
-                if model.hasSession {
-                    model.castRecent(last.item)
-                } else {
-                    let context = GCKCastContext.sharedInstance()
-                    context.discoveryManager.startDiscovery()
-                    context.presentCastDialog()
-                }
+                model.castRecent(last.item, position: last.position, receiver: receiver)
             }
         } else if look.normal && !model.canRetryCast && model.castFeedback == nil {
             FilmEvening()
@@ -448,7 +444,7 @@ private struct FilmPlaybackSpotlight: View {
             }
             .accessibilityHint(openRemote == nil ? actionTitle : "Åbn fjernbetjening")
             ViewThatFits(in: .horizontal) {
-                HStack(spacing: 22) { actions }
+                HStack(spacing: 22) { actions }.fixedSize(horizontal: true, vertical: false)
                 VStack(alignment: .leading, spacing: 4) { actions }
             }
         }
@@ -457,7 +453,7 @@ private struct FilmPlaybackSpotlight: View {
 
     private var metadata: String {
         if hasDuration { return "\(caption) · \(Int(ceil((duration - position) / 60))) min. tilbage" }
-        if hasPosition && position > 0 { return caption + " · " + position.clockString }
+        if openRemote != nil && hasPosition && position > 0 { return caption + " · " + position.clockString }
         return caption
     }
 
@@ -541,6 +537,7 @@ struct FavoriteTile: View {
 private struct RecentCastTile: View {
     let item: RecentCast
     let position: Double?
+    let connected: Bool
     let castAgain: () -> Void
     @Environment(\.dynamicTypeSize) private var size
 
@@ -574,7 +571,9 @@ private struct RecentCastTile: View {
             .frame(width: size.isAccessibilitySize ? 245 : 170)
         }
         .buttonStyle(.plain)
-        .accessibilityHint(position == nil ? "Cast igen" : "Fortsæt på TV")
+        .accessibilityLabel(Text(item.video.title))
+        .accessibilityValue(Text(position?.clockString ?? item.castAt.formatted(date: .abbreviated, time: .shortened)))
+        .accessibilityHint(!connected ? "Vælg TV" : (position == nil ? "Afspil på TV" : "Fortsæt på TV"))
     }
 }
 
@@ -842,13 +841,15 @@ struct RemoteScreen: View {
                             Button("Afbryd TV", role: .destructive) { model.endSession() }
                         }.frame(minHeight: 44)
                     }
-                    if !model.hasActiveMedia, !model.canRetryCast, model.castFeedback == nil,
+                    if !model.hasActiveMedia, !model.canRetryCast, !model.needsStatusCheck, model.castFeedback == nil,
                        let last = model.lastResumableCast {
                         VStack(alignment: .leading, spacing: Style.small) {
                             Text(last.item.video.title).font(Style.body.weight(.semibold))
-                            Button("Fortsæt fra " + last.position.clockString, systemImage: "play.circle") {
-                                model.castRecent(last.item)
-                            }.buttonStyle(.borderedProminent).controlSize(.large)
+                            let receiver = model.resumeReceiver
+                            Text("Gemt ved " + last.position.clockString).font(.subheadline.monospacedDigit())
+                            Button(receiver == nil ? "Vælg TV" : "Fortsæt på TV", systemImage: receiver == nil ? "tv" : "play.circle") {
+                                model.castRecent(last.item, position: last.position, receiver: receiver)
+                            }.buttonStyle(.borderedProminent).controlSize(.large).disabled(isLocked)
                         }
                         .frame(maxWidth: .infinity, alignment: .leading).padding(Style.space)
                         .filmSurface(radius: Style.radius)

@@ -1270,7 +1270,8 @@ extension Home {
             recentChats: $recentChats,
             savedVideos: $savedVideos,
             openRecentChat: { turn in
-                searchChatQuery = FadedSearchIndex.boundedQuery(turn.prompt)
+                searchChatQuery = ""
+                recentChatTurnID = turn.id
                 openChat()
             },
             playVideo: { media = Media(url: $0, demo: false) },
@@ -1330,7 +1331,7 @@ extension Home {
                     let source: FadedSearchSource = turn.source == GrokAPI.sourceLabel ? .cloud : turn.source == "PC" ? .pc : .phone
                     return FadedSearchRecord(id: "chat:\(turn.id)", category: .chat, title: turn.prompt,
                                              detail: String(turn.reply.prefix(160)), source: source,
-                                             destination: .chat(query: FadedSearchIndex.boundedQuery(turn.prompt)))
+                                             destination: .chat(query: "", turnID: turn.id))
                 }
             }
             let chats = await withTaskCancellationHandler { await worker.value } onCancel: { worker.cancel() }
@@ -1390,7 +1391,8 @@ extension Home {
         guard let destination = searchDestination else { return }
         searchDestination = nil
         switch destination {
-        case .chat(let query):
+        case .chat(let query, let id):
+            recentChatTurnID = id
             searchChatQuery = query
             openChat()
         case .bot(let id): searchBot = SearchBot(id: id)

@@ -1,6 +1,17 @@
 import SwiftUI
 import UIKit
 
+public enum FadedSmokeStyle: String, CaseIterable {
+    case ink = "Ink Smoke", blue = "Blå røg", plain = "Uden røg"
+    public static let key = "appearance.smokeStyle"
+}
+
+public enum FadedActionSymbol {
+    public static let chat = "bubble.left"
+    public static let work = "briefcase"
+    public static let browser = "safari"
+}
+
 /// Only the Film area uses a navy cinema surface in Normal mode.
 /// Explicit Film settings keep their saved light and OLED behavior.
 struct FilmLook: DynamicProperty {
@@ -32,27 +43,22 @@ public struct FilmBackground: View {
     }
 }
 
-private struct FilmCanvas: View {
+struct FilmCanvas: View {
     let palette: FilmAppearance.Palette
     let normal: Bool
+    var allowsMotion = true
     @Environment(\.accessibilityReduceTransparency) private var opaque
     @Environment(\.colorSchemeContrast) private var contrast
 
     var body: some View {
         ZStack {
             if palette == .oled { Color.black }
-            else if normal {
-                Style.midnight
+            else {
+                if normal { Style.midnight }
+                else { Rectangle().fill(Style.canvas) }
                 if !opaque && contrast == .standard {
-                    RadialGradient(colors: [Style.sunset.opacity(0.20), .clear],
-                                   center: .topTrailing, startRadius: 0, endRadius: 320)
-                }
-            } else {
-                Rectangle().fill(Style.canvas)
-                if palette == .blue && !opaque && contrast == .standard {
-                    LinearGradient(colors: [Style.midnight, Color.indigo.opacity(0.55), Style.midnight],
-                                   startPoint: .topLeading, endPoint: .bottomTrailing)
-                    BlueGlassSmoke().opacity(0.52)
+                    BlueGlassSmoke(dense: true)
+                        .fadedWallpaperPaused(!allowsMotion)
                 }
             }
         }
@@ -61,28 +67,25 @@ private struct FilmCanvas: View {
     }
 }
 
-/// Shared blue artwork for Film and the host app; movement follows the app setting.
+/// Keep the shader colors independent of local accents and hue rotation.
+/// Light surfaces and dense reading areas show more of the underlying surface.
 public struct BlueGlassSmoke: View {
+    @AppStorage(FadedSmokeStyle.key) private var style = FadedSmokeStyle.ink
     @Environment(\.colorScheme) private var scheme
-    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    @Environment(\.accessibilityReduceTransparency) private var opaque
+    @Environment(\.colorSchemeContrast) private var contrast
+    private let dense: Bool
 
-    public init() { }
+    public init(dense: Bool = false) { self.dense = dense }
 
     public var body: some View {
-        GeometryReader { geometry in
-            let size = geometry.size
-            let light = scheme == .light
-            ZStack {
-                RadialGradient(colors: [Color(red: 0.22, green: 0.46, blue: 0.75).opacity(light ? 0.10 : 0.28), .clear],
-                               center: .topTrailing, startRadius: 0,
-                               endRadius: max(size.width, size.height) * 0.8)
-                if !reduceTransparency {
-                    InfernoBlueSmoke()
-                    LinearGradient(colors: [.white.opacity(light ? 0.10 : 0.025), .clear, .blue.opacity(0.03)],
-                                   startPoint: .topLeading, endPoint: .bottomTrailing)
-                }
-            }.clipped()
-        }.allowsHitTesting(false).accessibilityHidden(true)
+        if style != .plain && !opaque && contrast == .standard {
+            BlueSmokeMotionReader { state in
+                BlueSmokeFrames(playback: state, ink: style == .ink)
+            }
+            .opacity(scheme == .dark ? (dense ? 0.32 : 0.62) : (dense ? 0.10 : 0.16))
+            .allowsHitTesting(false).accessibilityHidden(true)
+        }
     }
 }
 
@@ -137,7 +140,7 @@ private struct FilmPresentation: ViewModifier {
         content
             .foregroundStyle(Style.ink)
             .tint(look.tint(for: palette))
-            .presentationBackground { FilmCanvas(palette: palette, normal: look.normal) }
+            .presentationBackground { FilmCanvas(palette: palette, normal: look.normal, allowsMotion: false) }
             .environment(\.colorScheme, palette.colorScheme)
             .environment(\.filmPalette, palette)
             .preferredColorScheme(hostScheme == nil && look.selection == .followApp && !look.normal ? nil : palette.colorScheme)
@@ -215,14 +218,16 @@ public struct FadedMediaPicker<Value: Hashable>: View {
     private var filmLook = FilmLook()
     private var normal: Bool { filmPalette == nil ? filmLook.hostNormal : filmLook.normal }
     let values: [Value]
+    let icons: [Value: String]
     let title: (Value) -> String
     @Environment(\.dynamicTypeSize) private var size
 
-    public init(_ label: String, selection: Binding<Value>, values: [Value],
+    public init(_ label: String, selection: Binding<Value>, values: [Value], icons: [Value: String] = [:],
                 title: @escaping (Value) -> String) {
         self.label = label
         self._selection = selection
         self.values = values
+        self.icons = icons
         self.title = title
     }
 
@@ -236,7 +241,10 @@ public struct FadedMediaPicker<Value: Hashable>: View {
                         ForEach(values, id: \.self) { value in
                             let selected = selection == value
                             Button { selection = value } label: {
-                                Text(title(value))
+                                HStack(spacing: 4) {
+                                    if let symbol = icons[value] { Image(systemName: symbol).accessibilityHidden(true) }
+                                    Text(title(value))
+                                }
                                     .font(.subheadline.weight(selected ? .bold : .medium))
                                     .fixedSize(horizontal: true, vertical: false)
                                     .foregroundStyle(selected ? Style.ink : Style.muted)
@@ -267,7 +275,12 @@ public struct FadedMediaPicker<Value: Hashable>: View {
 
     private var menu: some View {
         Picker(label, selection: $selection) {
-            ForEach(values, id: \.self) { value in Text(title(value)).tag(value) }
+            ForEach(values, id: \.self) { value in
+                Group {
+                    if let symbol = icons[value] { Label(title(value), systemImage: symbol) }
+                    else { Text(title(value)) }
+                }.tag(value)
+            }
         }
         .pickerStyle(.menu)
         .frame(maxWidth: .infinity, minHeight: 44)

@@ -141,6 +141,7 @@ import Observation
         busy = true
         defer { busy = false }
         if !preserveErrorOnFailure { error = nil }
+        var pairingRevision = revision
         do {
             let server = try Server(address)
             guard profile == server.profile else { throw APIError.address }
@@ -151,8 +152,10 @@ import Observation
             } else { token = input.trimmingCharacters(in: .whitespacesAndNewlines) }
             let live = try makePairingAPI(server, token)
             if activateBeforeTest { activate(live) }
+            pairingRevision = revision
             let result = try await initial(live, pairingExpiresAt: pairingExpiresAt)
             try Task.checkCancellation()
+            guard pairingRevision == revision else { return }
             if !input.isEmpty { try storePairingToken(token, server.address) }
             savedAddresses[server.profile] = server.address
             defaults.set(server.address, forKey: server.profile.storageKey)
@@ -160,7 +163,7 @@ import Observation
             apply(result)
             error = nil
         } catch {
-            if !Task.isCancelled {
+            if !Task.isCancelled, pairingRevision == revision {
                 AppDiagnostics.record(error)
                 if !preserveErrorOnFailure { report(error) }
             }
@@ -263,14 +266,17 @@ import Observation
         guard !needsPairing else { return }
         guard !busy, !refreshing, cancelling.isEmpty else { return }
         revision += 1
+        let requestRevision = revision
         refreshing = true
         defer { refreshing = false }
         error = nil
         do {
             let result = try await initial(api)
             try Task.checkCancellation()
+            guard requestRevision == revision else { return }
             apply(result)
         } catch {
+            guard requestRevision == revision else { return }
             AppDiagnostics.record(error)
             if !Task.isCancelled {
                 connected = false

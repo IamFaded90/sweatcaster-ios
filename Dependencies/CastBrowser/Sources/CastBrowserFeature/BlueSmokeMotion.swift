@@ -21,14 +21,14 @@ enum BlueSmokeMotion: Equatable {
 
     var description: String {
         switch self {
-        case .off: "Baggrunden står stille. Slå bevægelse til for at se den blå røg bevæge sig."
+        case .off: "Baggrunden står stille."
         case .hidden: "Bevægelsen fortsætter, når appen er synlig igen."
         case .reducedMotion: "Sat på pause: Formindsk bevægelse er slået til i iPhones indstillinger."
         case .reducedTransparency: "Sat på pause: Formindsk gennemsigtighed er slået til i iPhones indstillinger."
         case .lowPower: "Sat på pause, mens iPhone bruger Energibesparende funktion."
         case .hot: "Sat på pause, mens telefonen køler af."
-        case .moving: "Den blå røg bevæger sig i baggrunden. Du kan se den i eksemplet ovenfor."
-        case .calm: "Den blå røg bevæger sig ekstra langsomt. Andre pynteanimationer er dæmpet."
+        case .moving: "Bevægelse er aktiv."
+        case .calm: "Rolig visning sænker hastigheden."
         }
     }
 }

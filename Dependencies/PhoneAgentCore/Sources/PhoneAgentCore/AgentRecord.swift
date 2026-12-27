@@ -7,6 +7,26 @@ public struct AgentCall: Codable, Equatable, Sendable, Identifiable {
     public init(id: UUID = UUID(), tool: String, input: String) { self.id = id; self.tool = tool; self.input = input }
 }
 
+public struct AgentToolFailure: Codable, Equatable, Sendable {
+    public let code: String
+    public let messageDA: String
+    public let modelHint: String
+    public let retryable: Bool
+    public let retryScope: String
+
+    init(_ reason: AgentDelivery.Failure?, spec: AgentToolSpec) {
+        code = spec.changesData ? "unknownOutcome" : reason?.rawValue ?? "unverified"
+        messageDA = reason?.advice ?? (spec.changesData ? "Handlingens udfald er ukendt." : "Opslaget blev ikke bekræftet.")
+        retryable = !spec.changesData && !spec.approval && spec.replaySafe && (reason == .offline || reason == .timeout)
+        retryScope = retryable ? "afterReconnectOrResume" : "none"
+        if spec.changesData { modelHint = "Kontrollér udfaldet. Gentag aldrig handlingen automatisk." }
+        else if reason == .denied { modelHint = "Respekter afvisningen. Forsøg ikke via en anden kilde." }
+        else if reason == .invalidInput { modelHint = "Ret argumenterne med kendte data, eller spørg om det manglende." }
+        else if retryable { modelHint = "Bevar de bekræftede trin. Afvent genoptagelse." }
+        else { modelHint = "Brug ikke dette som bevis. Bed om den manglende oplysning." }
+    }
+}
+
 public struct AgentReceipt: Codable, Equatable, Sendable, Identifiable {
     public let id: UUID
     public let tool: String
@@ -20,6 +40,10 @@ public struct AgentReceipt: Codable, Equatable, Sendable, Identifiable {
     public var sourceURLs: [String]? = nil
     // Time of receipt in our own AG-UI journal. Not the time of a remote event.
     public internal(set) var receivedAtMilliseconds: Int64? = nil
+    public internal(set) var startedAtMilliseconds: Int64? = nil
+    public internal(set) var durationMs: Int64? = nil
+    public internal(set) var batchID: UUID? = nil
+    public internal(set) var toolError: AgentToolFailure? = nil
     // Local control metadata only. Never infer a retry policy from tool text.
     var invalidReadInput: Bool? = nil
     public var completeMailThreadID: String? = nil

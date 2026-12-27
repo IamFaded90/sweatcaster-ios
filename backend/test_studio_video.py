@@ -582,3 +582,106 @@ def test_wan_uses_lighter_fallback_when_the_preferred_model_is_missing(tmp_path,
     assert VIDEO_MODEL not in json.dumps(graph)
     assert [node["inputs"]["image"] for node in graph.values() if node["class_type"] == "LoadImage"] == [
         f"{studio_video.FOLDER}/{job}-{index}.png [temp]" for index in range(2)]
+
+
+def test_job_specific_video_cancel_and_aspect(tmp_path, monkeypatch):
+    fixture = ComfyFixture()
+    client = app_client(tmp_path, monkeypatch, fixture)
+    path = "/api/modules/v1/studio-video"
+    key = str(uuid4())
+    assert client.get(path + "/history").status_code == 401
+    assert client.put(path + "/" + key + "/cancel").status_code == 401
+    client.headers["Authorization"] = "Bearer fixture"
+    payload = {"id": key, "mode": "ltx-text", "prompt": "Sol", "photos": [], "aspect": "portrait"}
+    assert client.put(path, json=payload).status_code == 200
+    assert client.put(path, json=dict(payload, aspect="square")).status_code == 409
+    assert client.put(path, json=dict(payload, aspect="bad")).status_code == 422
+    assert any(n["inputs"].get("height", 0) > n["inputs"].get("width", 0) > 0
+               for n in fixture.submitted[key].values())
+    assert client.get(path + "/history").json()["jobs"][0]["id"] == key
+    original = fixture.request
+    dispatched = []
+    def cancel(method, url, **kwargs):
+        if method == "POST":
+            assert url.endswith("/api/jobs/" + key + "/cancel")
+            dispatched.append(url)
+            fixture.pending.clear()
+            return Response({"cancelled": True})
+        return original(method, url, **kwargs)
+    fixture.request = cancel
+    for _ in range(2):
+        assert client.put(path + "/" + key + "/cancel").json()["phase"] == "cancelled"
+    assert len(dispatched) == 1
+
+
+def test_wan_job_library_and_restart(tmp_path, monkeypatch):
+    from sweatcaster import song_routes
+    import time
+    fixture = ComfyFixture()
+    client = app_client(tmp_path, monkeypatch, fixture)
+    path = "/api/modules/v1/studio-video"
+    client.headers["Authorization"] = "Bearer fixture"
+    key = str(uuid4())
+    calls = []
+    def render(job_id, payload):
+        calls.append(job_id)
+        return {"ext": "mp4", "data": base64.b64encode(video_bytes()).decode()}
+    monkeypatch.setattr(song_routes, "render_profile", render)
+    monkeypatch.setattr(song_routes, "available_profiles", lambda: ["t2v_1.3B"])
+    body = {"model": "t2v_1.3B", "prompt": "Hav"}
+    assert client.put(path + "/wan/" + key, json=body).status_code == 200
+    assert client.put(path + "/wan/" + key, json=body).status_code == 200
+    assert client.put(path + "/wan/" + key, json=dict(body, prompt="Ny")).status_code == 409
+    for _ in range(100):
+        if client.get(path + "/" + key).json()["state"] == "ready":
+            break
+        time.sleep(0.01)
+    assert calls == [key]
+    client = app_client(tmp_path, monkeypatch, fixture)
+    client.headers["Authorization"] = "Bearer fixture"
+    assert client.get(path + "/history").json()["jobs"][0]["state"] == "ready"
+    assert client.get(path + "/" + key + "/file").content == video_bytes()
+    assert client.put(path + "/" + key + "/remove").status_code == 200
+    assert client.get(path + "/history").json()["jobs"] == []
+
+
+def test_sampler_settings_are_bounded_and_replay_safe(tmp_path, monkeypatch):
+    fixture = ComfyFixture()
+    client = app_client(tmp_path, monkeypatch, fixture)
+    client.headers["Authorization"] = "Bearer fixture"
+    path = "/api/modules/v1/studio-video"
+    key = str(uuid4())
+    body = {"id": key, "photos": [], "mode": "ltx-text", "prompt": "Sol", "steps": 11, "cfg": 4.5, "seed": 0}
+    for bad in [{"seed": -1}, {"seed": 2**53}, {"cfg": True}, {"cfg": 13}, {"steps": 0}, {"steps": 41}, {"steps": 3.2}]:
+        assert client.put(path, json=body | bad).status_code == 422
+    assert client.put(path, json=body).status_code == 200
+    assert client.put(path, json=body).status_code == 200
+    assert len(fixture.submission_payloads) == 1
+    graph = fixture.submitted[key]
+    assert graph["sample"]["inputs"]["noise_seed"] == 0
+    assert graph["sample"]["inputs"]["cfg"] == 4.5
+    assert graph["sigmas"]["inputs"]["steps"] == 11
+    job = client.get(path + "/" + key).json()
+    assert (job["seed"], job["renderSteps"], job["cfg"]) == (0, 11, 4.5)
+    for change in [{"cfg": 2}, {"steps": 3}, {"seed": 8}]:
+        assert client.put(path, json=body | change).status_code == 409
+
+
+def test_distilled_sampler_keeps_fixed_schedule(tmp_path, monkeypatch):
+    fixture = ComfyFixture()
+    for node, field, name in MODES[0].models:
+        fixture.models[(node, field)] = [name]
+    client = app_client(tmp_path, monkeypatch, fixture)
+    client.headers["Authorization"] = "Bearer fixture"
+    path = "/api/modules/v1/studio-video"
+    modes = {mode["id"]: mode for mode in client.get(path).json()["modes"]}
+    assert modes["ltx-text"]["sampling"] == {"steps": 8, "cfg": 1.0, "adjustable": False}
+    key = str(uuid4())
+    body = {"id": key, "photos": [], "mode": "ltx-text", "prompt": "Sol", "seed": 42}
+    assert client.put(path, json=body | {"cfg": 5}).status_code == 422
+    assert client.put(path, json=body | {"steps": 12}).status_code == 422
+    assert client.put(path, json=body).status_code == 200
+    graph = fixture.submitted[key]
+    assert graph["sample"]["inputs"]["noise_seed"] == 42
+    assert graph["sample"]["inputs"]["cfg"] == 1.0
+    assert graph["sigmas"]["class_type"] == "ManualSigmas"

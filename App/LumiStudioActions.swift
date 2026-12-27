@@ -40,16 +40,224 @@ struct LumiChatImageRequest {
     }
 }
 
-/// One finished video in this studio session's chain, in creation order.
-/// The file lives in the session scratch directory and is deleted with it;
-/// nothing here is persisted across sessions.
-struct LumiVideoClip: Identifiable {
+/// Scratch files never become library entries until the user saves a public storyboard.
+struct LumiVideoClip: Identifiable, Sendable {
     let id: UUID
     let prompt: String
     let file: URL
 }
 
+/// One ordered public storyboard, shared with the video library. The manifest is
+/// committed last, so readers never see an incomplete batch. No private uploads.
+enum LumiVideoLibrary {
+    static var folder: URL { URL.applicationSupportDirectory.appendingPathComponent("LumiStoryboard", isDirectory: true) }
+    private static let lock = NSLock()
+    private struct Entry: Codable {
+        let id: UUID
+        let prompt: String
+        var file: URL { LumiVideoLibrary.folder.appendingPathComponent("Lumi-" + id.uuidString.lowercased() + ".mp4") }
+    }
+    private static var manifest: URL { folder.appendingPathComponent("storyboard.json") }
+    private static var store: LocalFileStore { LocalFileStore(root: folder) }
+
+    private static func records() throws -> [Entry] {
+        guard FileManager.default.fileExists(atPath: manifest.path) else { return [] }
+        return try store.read([Entry].self, from: manifest)
+    }
+
+    static func clips() -> [LumiVideoClip] {
+        lock.lock(); defer { lock.unlock() }
+        return ((try? records()) ?? []).compactMap { entry in
+            guard store.exists(entry.file) else { return nil }
+            return LumiVideoClip(id: entry.id, prompt: entry.prompt, file: entry.file)
+        }
+    }
+
+    static func save(_ items: [LumiVideoClip], privateSession: Bool) throws {
+        guard !privateSession, !items.isEmpty else { throw LocalFileStore.Failure.invalidPath }
+        lock.lock(); defer { lock.unlock() }
+        var root = folder
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        var flags = URLResourceValues()
+        flags.isExcludedFromBackup = true
+        try root.setResourceValues(flags)
+        var entries = try records()
+        var copied = [URL]()
+        do {
+            for clip in items {
+                let entry = Entry(id: clip.id, prompt: clip.prompt)
+                if entries.contains(where: { $0.id == clip.id }), store.exists(entry.file) { continue }
+                try LocalFileStore.copyProtectedFile(from: clip.file, to: entry.file, within: root, maximumBytes: 40_000_000)
+                copied.append(entry.file)
+                entries.removeAll { $0.id == clip.id }
+                entries.append(entry)
+            }
+            try store.write(entries, to: manifest)
+        } catch {
+            for file in copied { try? store.delete(file) }
+            throw error
+        }
+    }
+
+    static func remove(_ file: URL) throws {
+        lock.lock(); defer { lock.unlock() }
+        var entries = try records()
+        guard let index = entries.firstIndex(where: { $0.file.standardizedFileURL == file.standardizedFileURL }) else {
+            throw LocalFileStore.Failure.invalidPath
+        }
+        let entry = entries.remove(at: index)
+        try store.delete(entry.file)
+        try store.write(entries, to: manifest)
+    }
+}
+
+struct LumiStoryRecord: Decodable, Identifiable, Sendable {
+    let id: UUID
+    let prompt: String
+}
+
+private extension LiveAPI {
+    var storyPath: String { "lumi/" + VillageBot.lumiID.uuidString.lowercased() + "/storyboard" }
+
+    func storyRecords() async throws -> [LumiStoryRecord] {
+        struct Story: Decodable { let clips: [LumiStoryRecord] }
+        let result: Story = try await moduleJSON(storyPath)
+        guard result.clips.count <= 200 else { throw APIError.malformed }
+        return result.clips
+    }
+
+    func changeStory(_ id: UUID, remove: Bool) async throws {
+        struct Receipt: Decodable { let ok: Bool }
+        let route = storyPath + "/" + id.uuidString.lowercased() + (remove ? "/remove" : "")
+        let result: Receipt = try await moduleJSON(route, upload: Data("{}".utf8), timeout: 45)
+        guard result.ok else { throw APIError.malformed }
+    }
+
+    func storyFile(_ id: UUID) async throws -> Data {
+        guard let url = URL(string: server.origin.absoluteString + "/api/modules/v1/" +
+                            storyPath + "/" + id.uuidString.lowercased() + "/file") else { throw APIError.input }
+        var endpoint = request(url)
+        endpoint.timeoutInterval = 90
+        let (data, response) = try await loggedData(for: endpoint)
+        try checked(response, expected: 200, data: data)
+        guard (8...40_000_000).contains(data.count), data[4..<8] == Data("ftyp".utf8) else { throw APIError.malformed }
+        return data
+    }
+}
+
 extension LumiStudio {
+    var pcStoryControls: some View {
+        DisclosureGroup("Storyboard på PC") {
+            VStack(alignment: .leading, spacing: 10) {
+                if let id = videoResultID {
+                    Button("Gem seneste klip og beskrivelse på PC", systemImage: "desktopcomputer") {
+                        updatePCStoryboard(save: id)
+                    }
+                }
+                Button("Se gemte PC-klip", systemImage: "arrow.clockwise") { updatePCStoryboard() }
+                if pcStoryTarget == api?.queueTargetID, pcStoryTarget != nil {
+                    if pcStoryboard.isEmpty {
+                        Text("Ingen gemte klip på PC’en.").font(.caption)
+                    } else {
+                        Button("Hent til iPhone · \(pcStoryboard.count) klip", systemImage: "arrow.down.circle") {
+                            restorePCStoryboard()
+                        }
+                        ForEach(pcStoryboard) { item in
+                            HStack {
+                                Text(item.prompt).font(.subheadline).lineLimit(2)
+                                Spacer()
+                                Button(role: .destructive) { pcStoryDeletion = item } label: {
+                                    Image(systemName: "trash").frame(width: 44, height: 44)
+                                }.accessibilityLabel("Slet PC-kopi af " + item.prompt)
+                            }
+                        }
+                    }
+                }
+            }.disabled(busy)
+        }
+        .confirmationDialog("Slet klippet fra PC-storyboardet?", isPresented: Binding(
+            get: { pcStoryDeletion != nil }, set: { if !$0 { pcStoryDeletion = nil } }),
+            presenting: pcStoryDeletion) { item in
+                Button("Slet PC-kopi", role: .destructive) {
+                    if pcStoryTarget == api?.queueTargetID { updatePCStoryboard(remove: item.id) }
+                }
+            } message: { item in Text(item.prompt) }
+    }
+
+    private func updatePCStoryboard(save: UUID? = nil, remove: UUID? = nil) {
+        guard let api, !videoOnly, !busy else { return }
+        busy = true
+        let revision = studioRevision
+        Task {
+            defer { busy = false }
+            do {
+                if let save { try await api.changeStory(save, remove: false) }
+                if let remove { try await api.changeStory(remove, remove: true) }
+                let records = try await api.storyRecords()
+                guard studioRevision == revision, self.api?.queueTargetID == api.queueTargetID else { return }
+                pcStoryboard = records
+                pcStoryTarget = api.queueTargetID
+                if let save {
+                    notice = records.contains { $0.id == save } ? "Klippet er gemt på PC’en." : "Kontrollér PC-kopien."
+                } else if remove != nil { notice = "PC-listen er opdateret." }
+            } catch {
+                if revision == studioRevision { notice = "Kunne ikke bekræfte PC-listen. Tjek forbindelsen og PC-broens version." }
+            }
+        }
+    }
+
+    private func restorePCStoryboard() {
+        guard let api, !videoOnly, !busy, api.queueTargetID == pcStoryTarget else { return }
+        busy = true
+        let revision = studioRevision
+        let records = pcStoryboard
+        let existing = Set(LumiVideoLibrary.clips().map { $0.id })
+        Task {
+            defer { busy = false }
+            do {
+                for item in records where !existing.contains(item.id) {
+                    try Task.checkCancellation()
+                    guard revision == studioRevision else { return }
+                    let data = try await api.storyFile(item.id)
+                    guard revision == studioRevision, self.api?.queueTargetID == api.queueTargetID else { return }
+                    let temp = try writeStudioMedia(data, filename: "restore-" + UUID().uuidString + ".mp4")
+                    defer { try? FileManager.default.removeItem(at: temp) }
+                    let clip = LumiVideoClip(id: item.id, prompt: item.prompt, file: temp)
+                    try await Task.detached(priority: .userInitiated) {
+                        try LumiVideoLibrary.save([clip], privateSession: false)
+                    }.value
+                }
+                guard revision == studioRevision else { return }
+                savedStoryboard = LumiVideoLibrary.clips()
+                notice = "Klip fra PC’en er klar i Videostudiet."
+            } catch {
+                guard revision == studioRevision else { return }
+                savedStoryboard = LumiVideoLibrary.clips()
+                notice = "Overførslen stoppede. Hent igen for at fortsætte med de manglende klip."
+            }
+        }
+    }
+
+    func saveStoryboard() {
+        guard !videoOnly, !busy, !videoChain.isEmpty else { return }
+        busy = true
+        let snapshot = videoChain
+        let revision = studioRevision
+        Task {
+            defer { busy = false }
+            do {
+                try await Task.detached(priority: .userInitiated) {
+                    try LumiVideoLibrary.save(snapshot, privateSession: false)
+                }.value
+                guard revision == studioRevision else { return }
+                savedStoryboard = LumiVideoLibrary.clips()
+                notice = "Storyboard gemt i Videostudiet på iPhone."
+            } catch {
+                guard revision == studioRevision else { return }
+                notice = "Kunne ikke gemme storyboardet. Tjek ledig plads på iPhone."
+            }
+        }
+    }
     var sceneControls: some View {
         FadedCard {
             VStack(alignment: .leading, spacing: 10) {
@@ -497,11 +705,9 @@ extension LumiStudio {
         videoChain.append(LumiVideoClip(id: id, prompt: prompt, file: file))
     }
 
-    /// Continues the current private video on the PC. Only private jobs can be
-    /// continued, and only briefly after they finish; the PC answers 404 once
-    /// the previous clip is gone and 409 while another video is running.
+    /// Use separate public and private routes. Never retry a private request on the public route.
     func continueVideo() {
-        guard let api, !busy, videoOnly, let previous = videoResultID else { return }
+        guard let api, !busy, let previous = videoResultID else { return }
         let input = continueDraft.trimmingCharacters(in: .whitespacesAndNewlines)
         guard isValidPrompt(input, for: 2) else { return }
         composerFocused = false
@@ -514,10 +720,10 @@ extension LumiStudio {
             do {
                 let receipt: LumiVideoJob
                 do {
-                    receipt = try await api.lumiContinueVideo(previous: previous, prompt: input)
+                    receipt = try await api.lumiContinueVideo(previous: previous, prompt: input, privateSession: videoOnly)
                 } catch let failure as APIError {
                     if case .http(404, _) = failure {
-                        throw LumiJobFailure(message: "Opdatér FadedAI på PC’en for at bruge denne videofunktion.")
+                        throw LumiJobFailure(message: "Klippet er udløbet, eller PC’en skal opdateres. Din beskrivelse er bevaret.")
                     }
                     if case .http(409, _) = failure {
                         throw LumiJobFailure(message: "Der kører allerede en video på PC’en. Vent, til den er færdig.")
@@ -666,6 +872,9 @@ extension LumiStudio {
         videoFile = nil
         videoResultID = nil
         videoChain = []
+        savedStoryboard = []
+        pcStoryboard = []; pcStoryTarget = nil; pcStoryDeletion = nil
+        storyboardPreview = nil
         continueDraft = ""
         picture = nil
         pictureFile = nil

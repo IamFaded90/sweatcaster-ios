@@ -213,6 +213,8 @@ struct SongDraft: Codable, Equatable {
     var coverStrength: Double?
     var lyricsChoice: SongLyricsChoice?
     var preserveRecordedVocal: Bool? = true
+    var isolatedVocal: Bool? = nil
+    var usesIsolatedVocal: Bool { keepsRecordedVocal && isolatedVocal == true }
     // Advanced musical wishes. They are honest inputs, not decoration:
     // promptWithMetadata() folds every set field into the prompt that is
     // actually sent to the phone engine and the PC API, and versionCount is
@@ -310,7 +312,7 @@ struct SongDraft: Codable, Equatable {
 extension SongDraft {
     private enum CodingKeys: String, CodingKey {
         case id, title, prompt, lyrics, favorite, mode, seconds, instrumental, language, enhancePrompt
-        case source, voice, styleReference, coverStrength, lyricsChoice, preserveRecordedVocal
+        case source, voice, styleReference, coverStrength, lyricsChoice, preserveRecordedVocal, isolatedVocal
         case bpm, musicalKey, timeSignature, versionCount, vocalStylePrompt
     }
 
@@ -338,6 +340,7 @@ extension SongDraft {
         lyricsChoice = try box.decodeIfPresent(SongLyricsChoice.self, forKey: .lyricsChoice)
         // No ?? true here: the previous synthesised decoder also turned a
         // missing key into nil, and nil vs. true changes keepsRecordedVocal.
+        isolatedVocal = try box.decodeIfPresent(Bool.self, forKey: .isolatedVocal)
         preserveRecordedVocal = try box.decodeIfPresent(Bool.self, forKey: .preserveRecordedVocal)
         bpm = try box.decodeIfPresent(Int.self, forKey: .bpm)
         musicalKey = try box.decodeIfPresent(String.self, forKey: .musicalKey)
@@ -363,6 +366,7 @@ extension SongDraft {
         try box.encodeIfPresent(styleReference, forKey: .styleReference)
         try box.encodeIfPresent(coverStrength, forKey: .coverStrength)
         try box.encodeIfPresent(lyricsChoice, forKey: .lyricsChoice)
+        try box.encodeIfPresent(isolatedVocal, forKey: .isolatedVocal)
         try box.encodeIfPresent(preserveRecordedVocal, forKey: .preserveRecordedVocal)
         try box.encodeIfPresent(bpm, forKey: .bpm)
         try box.encodeIfPresent(musicalKey, forKey: .musicalKey)
@@ -540,11 +544,13 @@ struct SongStudioCatalog: Decodable {
     var remixControls: Bool? = nil
     var recordedVocalRemix: Bool? = nil
     var backingVocalRemix: Bool? = nil
+    var isolatedVocal: Bool? = nil
+    var songParameters: Bool? = nil
     var hasActiveJobs: Bool { jobs.contains { !$0.finished } }
 
     func including(_ job: SongJob) -> Self {
         .init(ready: ready, voiceReference: voiceReference, jobs: [job] + jobs.filter { $0.id != job.id },
-              remixControls: remixControls, recordedVocalRemix: recordedVocalRemix, backingVocalRemix: backingVocalRemix)
+              remixControls: remixControls, recordedVocalRemix: recordedVocalRemix, backingVocalRemix: backingVocalRemix, isolatedVocal: isolatedVocal, songParameters: songParameters)
     }
 }
 

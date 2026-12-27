@@ -549,6 +549,8 @@ import UIKit
             EveningPlanView(initial: request) { kind in
                 interactiveTool = nil; dismiss(); FadedHubRoute.open(kind)
             }
+        case .arcade(let command):
+            ArcadeView(onBack: { interactiveTool = nil }, initialCommand: command, createCover: { interactiveTool = .images($0, nil) })
         case .images(let prompt, let reference):
             AgentImageWorkbench(bot: bot, api: api, prompt: prompt, reference: reference) { turn in
                 turns.append(turn)

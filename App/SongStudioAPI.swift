@@ -77,7 +77,7 @@ struct MuseStudioWave: View {
         case image = "Billeder", video = "Video", song = "Sang"
         var choices: [(String, String)] {
             switch self {
-            case .image: [("flux2_klein_4b", "FLUX.2 Klein 4B"), ("flux3_klein", "FLUX.3 Klein"),
+            case .image: [("flux2_klein_4b", "FLUX.2 Klein 4B"), ("flux3_klein", "FLUX.3 Klein · PC"),
                           ("qwen_image_21_turbo_7B", "Qwen Image 2.1 Turbo 7B")]
             case .video: [("t2v_1.3B", "Wan 2.1 · 1.3B fra tekst"),
                           ("ti2v_2_2_fastwan", "FastWan 2.2 · 5B"),
@@ -92,6 +92,7 @@ struct MuseStudioWave: View {
     let scope: PCBotToolScope?
     let initialPrompt: String
     var initialLyrics = ""
+    var songOptions: SongDraft? = nil
     @State private var show = false
     var body: some View {
         Button("Flere modeller på PC", systemImage: "desktopcomputer") { show = true }
@@ -103,7 +104,16 @@ struct MuseStudioWave: View {
 }
 
 @MainActor private struct PCProfileEditor: View {
-    struct Inventory: Decodable { let models: [String] }
+    struct Inventory: Decodable { let models: [String]; let songOptions: Bool?; let videoJobs: Bool? }
+    struct Cancellation: Decodable { let cancelled: Bool }
+    @State private var videoJobs = false
+    @State private var jobID: String?
+    @State private var stopping = false
+    @State private var stoppedID: String?
+    @State private var optionsReady = false
+    @State private var length = 30
+    @State private var language = "da"
+    @State private var instrumental = false
     struct Output: Decodable { let ext: String; let data: Data }
     let source: PCMediaProfiles
     @State var prompt: String
@@ -138,8 +148,8 @@ struct MuseStudioWave: View {
         case "ti2v_2_2": return "512 × 320 · 8 trin · Forsøg"
         case "ti2v_2_2_fastwan": return "768 × 448 · 3 trin"
         case "t2v_1.3B": return "768 × 448 · 24 trin"
-        case "ace_music_v1_flash": return "30 sek. · Q4 · Lavt hukommelsesforbrug"
-        case "ace_step_v1_5_turbo_lm_1_7b": return "30 sek. · 8 trin · 1,7B sprogmodel"
+        case "ace_music_v1_flash": return "Q4 · Sprog og musikvalg bruges som tekstønsker."
+        case "ace_step_v1_5_turbo_lm_1_7b": return "8 trin · 1,7B sprogmodel"
         default: return ""
         }
     }
@@ -166,6 +176,19 @@ struct MuseStudioWave: View {
     private var inputs: some View {
         VStack(alignment: .leading, spacing: 14) {
             if source.kind == .song {
+                Stepper("\(length) sek.", value: $length, in: 10...180, step: 5)
+                Toggle("Instrumental", isOn: $instrumental)
+                if !instrumental {
+                    Picker("Sprog", selection: $language) {
+                        Text("Dansk").tag("da")
+                        Text("Engelsk").tag("en")
+                    }.pickerStyle(.segmented)
+                }
+                if let song = source.songOptions {
+                    let settings = [song.bpm.map { "\($0) BPM" }, song.musicalKey, song.timeSignature, song.vocalStylePrompt]
+                        .compactMap { $0 }.joined(separator: " · ")
+                    if !settings.isEmpty { Text(settings).font(.caption) }
+                }
                 Picker("Genre", selection: $genre) {
                     Text("Egen stil").tag("")
                     ForEach(["Pop", "Indie", "Lo-fi", "Elektronisk", "Rock"], id: \.self) { Text($0).tag($0) }
@@ -174,7 +197,8 @@ struct MuseStudioWave: View {
             Text(source.kind == .song ? "Musikstil" : "Beskrivelse").font(.headline)
             TextField("Beskriv det, du ønsker", text: $prompt, axis: .vertical)
                 .lineLimit(2...6).padding().background(palette.inputFill, in: RoundedRectangle(cornerRadius: 14))
-            if source.kind == .song {
+            if source.kind == .video { VideoPromptTranslator(text: $prompt) }
+            if source.kind == .song && !instrumental {
                 Text("Sangtekst").font(.headline)
                 TextField("Din egen sangtekst", text: $lyrics, axis: .vertical)
                     .lineLimit(3...8).padding().background(palette.inputFill, in: RoundedRectangle(cornerRadius: 14))
@@ -184,7 +208,7 @@ struct MuseStudioWave: View {
                 busy = true
                 Task { await run() }
             }.buttonStyle(MuseStudioButtonStyle())
-                .disabled(selected.isEmpty || !valid(descriptionText, 1500) || (source.kind == .song && !valid(lyrics, 2000)))
+                .disabled(selected.isEmpty || !valid(descriptionText, 1500) || (source.kind == .song && (!optionsReady || (!instrumental && !valid(lyrics, 6000)))))
         }.disabled(busy)
     }
     @ViewBuilder private func preview(_ url: URL) -> some View {
@@ -205,13 +229,22 @@ struct MuseStudioWave: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 16) {
                     modelCard
-                    if busy { FadedStatusBubble(status: "PC’en arbejder", tone: .working) }
+                    if busy { ProgressView("PC’en arbejder") }
+                    if videoJobs && !busy {
+                        Text("Videoer gemmes på din PC og kan hentes i Videostudiet.").font(.caption)
+                    }
+                    if busy, source.kind == .song, let id = jobID {
+                        Button(stopping ? "Stopper…" : "Stop sang", role: .destructive) {
+                            stopping = true
+                            Task { await stopSong(id) }
+                        }.disabled(stopping)
+                    }
                     if let result { preview(result) } else { inputs }
                     Text(status).font(.subheadline).foregroundStyle(palette.secondary)
                 }.padding().frame(maxWidth: 560)
             }
             .scrollDismissesKeyboard(.interactively)
-            .background { MuseStudioBackground() }
+            .background { FadedBackground(variant: .studio) }
             .foregroundStyle(palette.text).tint(palette.cyan)
             .navigationTitle(source.kind == .image ? "Billedstudie" : source.kind == .video ? "Videostudie" : "Sangstudie")
             .navigationBarTitleDisplayMode(.inline)
@@ -222,6 +255,19 @@ struct MuseStudioWave: View {
                 do {
                     try authorize()
                     let reply: Inventory = try await source.api.moduleJSON("song-studio/pc-models", timeout: 10)
+                    if source.kind == .song {
+                        if let draft = source.songOptions {
+                            length = draft.seconds.isFinite ? Int(min(180, max(10, draft.seconds))) : 30
+                            language = draft.language
+                            instrumental = draft.instrumental
+                        }
+                        optionsReady = reply.songOptions == true
+                        guard optionsReady else {
+                            status = "Opdatér PC-broen for at bruge længde og sprog. Ingen sang er startet."
+                            return
+                        }
+                    }
+                    videoJobs = source.kind == .video && source.scope?.owner != VillageBot.lumiID && reply.videoJobs == true
                     available = reply.models
                     selected = source.kind.choices.first { available.contains($0.0) }?.0 ?? ""
                     status = selected.isEmpty ? "Ingen af disse modeller er sat op på PC’en." : "Kun teksten sendes til din PC. Hold siden åben i op til fem minutter."
@@ -242,14 +288,48 @@ struct MuseStudioWave: View {
             status = "Filen er slettet her. Gemte kopier er bevaret."
         }
     }
+    private func stopSong(_ id: String) async {
+        defer { if jobID == id { stopping = false } }
+        do {
+            let response: Cancellation = try await source.api.moduleJSON("song-studio/pc-models/" + id + "/cancel",
+                upload: Data("{}".utf8), timeout: 15)
+            guard jobID == id else { return }
+            if response.cancelled { stoppedID = id; status = "PC’en stoppede sangen." }
+            else { status = "Stop er ikke bekræftet." }
+        } catch { if jobID == id { status = "Stop er ikke bekræftet. Tjek PC’en." } }
+    }
     private func run() async {
-        defer { busy = false }
+        defer { busy = false; jobID = nil; stopping = false }
         status = "PC’en arbejder…"
         do {
             try authorize()
             let id = UUID().uuidString
-            let body = try JSONEncoder().encode(["model": selected, "prompt": descriptionText, "frames": source.kind == .video ? frames : "", "lyrics": source.kind == .song ? lyrics : ""])
-            let reply: Output = try await source.api.moduleJSON("song-studio/pc-models/" + id, upload: body, timeout: 320, maximumBytes: 44_000_000)
+            jobID = id
+            var fields = ["model": selected, "prompt": descriptionText, "frames": source.kind == .video ? frames : "",
+                          "lyrics": source.kind == .song && !instrumental ? lyrics : ""]
+            if source.kind == .song {
+                guard optionsReady else { throw APIError.input }
+                fields["seconds"] = String(length)
+                fields["language"] = language
+                fields["instrumental"] = String(instrumental)
+                fields["bpm"] = source.songOptions?.bpm.map { String($0) }
+                fields["musicalKey"] = source.songOptions?.musicalKey
+                fields["timeSignature"] = source.songOptions?.timeSignature
+                if !instrumental { fields["vocalStylePrompt"] = source.songOptions?.vocalStylePrompt }
+            }
+            let body = try JSONEncoder().encode(fields)
+            if videoJobs {
+                let key = id.lowercased()
+                let queued: PCStudioVideoJob = try await source.api.moduleJSON("studio-video/wan/" + key,
+                    upload: body, timeout: 25, maximumBytes: 8_000)
+                guard queued.id == key, queued.mode == selected else { throw APIError.malformed }
+                status = queued.state == .failed ? (queued.message ?? "Videoen blev afbrudt.") :
+                    "Videoen ligger i PC-køen. Følg den under Kø, og hent den i biblioteket."
+                return
+            }
+            let reply: Output = try await source.api.moduleJSON("song-studio/pc-models/" + id, upload: body, timeout: 320,
+                maximumBytes: source.kind == .song ? 94_000_000 : 44_000_000)
+            guard stoppedID != id else { return }
             try authorize()
             guard !reply.data.isEmpty else { throw APIError.malformed }
             switch source.kind {
@@ -267,8 +347,15 @@ struct MuseStudioWave: View {
             }
             result = url
             status = "Klar til at gemme."
+            if source.kind == .song {
+                await JobNotifications.shared.completed(kind: "song", server: source.api.queueTargetID, id: id, title: "Din sang er klar på PC’en")
+            }
+        } catch where stoppedID != nil && stoppedID == jobID {
+            status = "PC’en stoppede sangen."
+        } catch APIError.http(422, let problem) {
+            status = problem?.message ?? "Tjek længde og motorindstillinger."
         } catch APIError.http(504, _) {
-            status = "PC’en nåede tidsgrænsen. Prøv en kortere video eller en anden model."
+            status = "PC’en nåede tidsgrænsen. Prøv en kortere længde eller en anden model."
         } catch APIError.http(409, _) {
             status = "PC’en har allerede en opgave. Vent til den er færdig."
         } catch APIError.http(502, let problem) {
@@ -291,6 +378,7 @@ extension LiveAPI {
         guard draft.problem == nil else { throw APIError.input }
         var outgoing = draft
         outgoing.preserveRecordedVocal = draft.keepsRecordedVocal
+        outgoing.isolatedVocal = draft.usesIsolatedVocal ? true : nil
         if outgoing.mode == .remix {
             outgoing.coverStrength = draft.effectiveCoverStrength
             outgoing.lyricsChoice = draft.instrumental ? .original : (draft.lyricsChoice ?? .original)

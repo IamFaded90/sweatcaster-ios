@@ -171,7 +171,7 @@ extension AgentPhoneChat {
                                 catch { notice = error.localizedDescription }
                             }.disabled(running != nil)
                         }
-                        Button("Redigér besked", systemImage: "pencil") { edit(turn) }.disabled(running != nil)
+                        Button("Brug som kladde", systemImage: "square.and.pencil") { edit(turn) }.disabled(running != nil)
                         if !turn.reply.isEmpty && turn.imageName == nil && turn.localGamingClipID == nil && sentPhotos[turn.id] == nil && turn.documentSources == nil {
                             retryMenu(turn)
                         }
@@ -190,9 +190,14 @@ extension AgentPhoneChat {
                             Text(ChatTranscriptView.inlineText(item, allowsLinks: keepHistory))
                         }
                     } else {
-                        if let id = turn.phoneTaskID { PhoneAgentTurnStatus(id: id, owner: bot.id, fallback: turn.reply,
-                            liveAnswer: liveAnswer,
-                            privatePresentation: !keepHistory) }
+                        if let id = turn.phoneTaskID {
+                            PhoneAgentTurnStatus(id: id, owner: bot.id, fallback: turn.reply,
+                                liveAnswer: liveAnswer,
+                                privatePresentation: !keepHistory)
+                            if liveAnswer {
+                                ChatAgentTaskCards(id: id, owner: bot.id)
+                            }
+                        }
                         else { ChatTranscriptView(reply: turn.reply, privatePresentation: !keepHistory,
                                                   streaming: running != nil && turns.last?.id == turn.id) }
                     }

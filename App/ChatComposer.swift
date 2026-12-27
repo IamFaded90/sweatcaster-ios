@@ -109,16 +109,17 @@ extension ChatView {
                 if !demo && !showChatSettings {
                     HStack(spacing: 4) {
                         chatModelSelectionButton.modifier(ChatModelPill())
-                        if palette.theme != .faded { Spacer(minLength: 0) }
-                        ChatResponseDepthButton(effort: $chatEffort, compactChoice: palette.theme == .faded).disabled(task != nil).layoutPriority(1)
-                        if palette.theme == .faded {
-                            Spacer(minLength: 0)
-                            if effectiveReplySource == .phone,
-                               let sample = GGUFPhoneRuntime.lastProfile(for: resolvedRoute.modelID ?? phoneModel),
-                               (sample.tokensPerSecond.isFinite && sample.tokensPerSecond > 0) ||
-                                (sample.usedTokens != nil && sample.contextTokens > 0) {
-                                ChatSampleMeter(sample: sample)
-                            }
+                        ChatResponseDepthButton(effort: $chatEffort).disabled(task != nil).layoutPriority(1)
+                        Spacer(minLength: 0)
+                        // Måleren er tema-uafhængig: prøven er ægte målt på
+                        // telefonen. Den vises i alle temaer, men kun ved
+                        // telefonkilde og kun når en reel prøve findes —
+                        // ingen prøve, ingen måler.
+                        if effectiveReplySource == .phone,
+                           let sample = GGUFPhoneRuntime.lastProfile(for: resolvedRoute.modelID ?? phoneModel),
+                           (sample.tokensPerSecond.isFinite && sample.tokensPerSecond > 0) ||
+                            (sample.usedTokens != nil && sample.contextTokens > 0) {
+                            ChatSampleMeter(sample: sample)
                         }
                     }
                 }
@@ -146,7 +147,8 @@ extension ChatView {
                         .font(.caption.weight(.medium)).frame(minHeight: 44)
                 }
                 HStack(spacing: FadedSpacing.xs) {
-                    composerIconButton("Tilføj billeder og værktøjer", icon: "plus", action: openAttachmentTools)
+                    composerIconButton("Vedhæft fil, foto eller værktøj", icon: "paperclip", action: openAttachmentTools)
+                        .accessibilityIdentifier("chat.attach")
                         .disabled(task != nil || dictation.active || photoImportBusy || documentImportTask != nil)
                     TextField("Skriv en besked…", text: $draft, axis: .vertical)
                         .textFieldStyle(.plain).foregroundStyle(palette.text)
@@ -413,7 +415,12 @@ extension ChatView {
                 send()
             }
         } label: {
-            if palette.theme == .faded && !sending && icon == "paperplane.fill" {
+            if sending {
+                Image(systemName: "stop.fill")
+                    .font(.body.weight(.bold)).foregroundStyle(Color.black)
+                    .frame(width: 38, height: 38).background(palette.cyan, in: Circle())
+                    .frame(width: 44, height: 44).contentShape(Circle())
+            } else if palette.theme == .faded && icon == "paperplane.fill" {
                 Image(systemName: "location.fill").font(.body.weight(.bold)).rotationEffect(.degrees(45))
                     .foregroundStyle(allowed ? Color.black : palette.secondary)
                     .frame(width: 37, height: 37)
@@ -421,11 +428,12 @@ extension ChatView {
                     .shadow(color: palette.cyan.opacity(allowed ? 0.53 : 0), radius: 7)
                     .frame(width: 44, height: 44).contentShape(Rectangle())
             } else {
-                ChatActionGlyph(icon: sending ? "stop.fill" : icon, enabled: allowed)
+                ChatActionGlyph(icon: icon, enabled: allowed)
             }
         }
         .buttonStyle(.plain)
-        .accessibilityLabel(sending ? "Stop modtagelse" : (demo ? "Send testbesked" : label))
+        .accessibilityIdentifier(sending ? "chat.stop" : "chat.send")
+        .accessibilityLabel(sending ? "Stop svar" : (demo ? "Send testbesked" : label))
         .disabled(!allowed)
     }
 
@@ -435,6 +443,7 @@ extension ChatView {
             else { Image(systemName: palette.theme == .faded ? "mic" : "waveform").font(.title2).foregroundStyle(palette.cyan).frame(width: 44, height: 44).contentShape(Rectangle()) }
         }
         .buttonStyle(.plain)
+        .accessibilityIdentifier("chat.microphone")
         .accessibilityLabel(dictation.microphoneLabel)
     }
 
@@ -634,6 +643,7 @@ private struct ChatSampleMeter: View {
     let sample: GGUFPhoneRuntime.Profile
     @State private var details = false
     @Environment(\.dynamicTypeSize) private var size
+    @Environment(\.fadedPalette) private var palette
     var body: some View {
         Button { details = true } label: {
             HStack(spacing: 5) {
@@ -646,15 +656,17 @@ private struct ChatSampleMeter: View {
                 if let count = sample.usedTokens, sample.contextTokens > 0 {
                     let fraction = min(1, max(0, Double(count) / Double(sample.contextTokens)))
                     ZStack {
-                        Circle().stroke(Color.cyan.opacity(0.18), lineWidth: 3)
+                        Circle().stroke(palette.cyan.opacity(0.18), lineWidth: 3)
                         Circle().trim(from: 0, to: CGFloat(fraction))
-                            .stroke(Color.cyan, style: StrokeStyle(lineWidth: 3, lineCap: .round))
+                            .stroke(palette.cyan, style: StrokeStyle(lineWidth: 3, lineCap: .round))
                             .rotationEffect(.degrees(-90))
+                        // Temaets egen tekstfarve: i faded er den næsten
+                        // hvid som før; i lyse temaer er den mørk og læsbar.
                         Text(fraction, format: .percent.precision(.fractionLength(0)))
-                            .font(.system(size: 10, weight: .bold)).foregroundStyle(.white)
+                            .font(.system(size: 10, weight: .bold)).foregroundStyle(palette.text)
                     }.frame(width: 31, height: 31)
                 } else if size.isAccessibilitySize { Image(systemName: "bolt.fill") }
-            }.foregroundStyle(.cyan).frame(minWidth: 44, minHeight: 44)
+            }.foregroundStyle(palette.cyan).frame(minWidth: 44, minHeight: 44)
         }.buttonStyle(.plain).accessibilityLabel("Vis seneste måling for modellen")
         .alert("Seneste måling på iPhone", isPresented: $details) {
             Button("Luk", role: .cancel) {}
@@ -669,10 +681,20 @@ private struct ChatSampleMeter: View {
 
 struct ChatResponseDepthButton: View {
     @Binding var effort: ChatEffort
-    var compactChoice = false
-    private var levels: [ChatEffort] { compactChoice ? [.quick, .automatic, .deep] : ChatEffort.allCases }
+    // Én dybdestyring overalt (composer, værktøjspanelet og modelvælgeren):
+    // altid de samme tre valg med de samme navne — Øko/Auto/Dyb.
+    // En gemt værdi uden for de tre (simple/thorough/maximum, sat før
+    // foreningen) medtages i menuen med sit rigtige navn, så vælgeren viser
+    // den ærligt i stedet for at lade som om den er en af de tre. Den gemte
+    // værdi ændres aldrig af visningen — kun af brugerens eget valg.
+    private var levels: [ChatEffort] {
+        ChatEffort.allCases.filter { $0 == .quick || $0 == .automatic || $0 == .deep || $0 == effort }
+    }
+    static func choiceTitle(_ mode: ChatEffort) -> String {
+        mode == .quick ? "Øko" : mode.title
+    }
     private func label(_ mode: ChatEffort) -> String {
-        compactChoice && mode == .quick ? "Øko" : mode.title
+        Self.choiceTitle(mode)
     }
     @Environment(\.fadedPalette) private var palette
     @Environment(\.dynamicTypeSize) private var size
@@ -698,7 +720,7 @@ struct ChatResponseDepthButton: View {
                     }
                     .lineLimit(1)
                 }
-                Image(systemName: compactChoice ? "chevron.up.chevron.down" : "chevron.down").font(.caption2)
+                Image(systemName: "chevron.up.chevron.down").font(.caption2)
             }
             .foregroundStyle(palette.text).padding(.horizontal, 10)
             .frame(minWidth: 44, minHeight: 40)

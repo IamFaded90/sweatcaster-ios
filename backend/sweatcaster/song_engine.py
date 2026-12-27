@@ -68,6 +68,13 @@ class SongEngine:
             "instrumental": project["instrumental"], "inference_steps": 8,
             "vocal_language": project.get("language", "da"),
         }
+        # These are ACE-Step /release_task metadata fields on both transports.
+        if project.get("bpm") is not None:
+            payload["bpm"] = project["bpm"]
+        if key := project.get("musicalKey"):
+            payload["key_scale"] = key.removesuffix("m") + (" minor" if key.endswith("m") else " major")
+        if signature := project.get("timeSignature"):
+            payload["time_signature"] = signature.split("/", 1)[0]
         if project["mode"] == "remix":
             payload["audio_cover_strength"] = project.get("coverStrength", 1.0)
         if source or voice or style:

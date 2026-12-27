@@ -80,11 +80,11 @@ extension LiveAPI {
         return try await lumiRequest(action, body: body, timeout: 30)
     }
 
-    func lumiContinueVideo(previous: UUID, prompt: String) async throws -> LumiVideoJob {
+    func lumiContinueVideo(previous: UUID, prompt: String, privateSession: Bool = true) async throws -> LumiVideoJob {
         var input = ["prompt": prompt, "previous": previous.uuidString.lowercased()]
         input["engine"] = UserDefaults.standard.string(forKey: "lumi.videoEngine") == "quality" ? "quality" : "fast"
         let body = try JSONEncoder().encode(input)
-        return try await lumiRequest("private-video-continue", body: body, timeout: 30)
+        return try await lumiRequest(privateSession ? "private-video-continue" : "video-continue", body: body, timeout: 30)
     }
 
     func lumiRemoveVideo(id: UUID) async throws {
@@ -123,7 +123,7 @@ extension LiveAPI {
 
     private func lumiData(_ action: String, body: Data,
                           timeout: TimeInterval) async throws -> (Data, URLResponse) {
-        guard ["chat", "scene-chat", "image", "private-image", "private-image-pair", "private-image-models", "video", "video-from-image", "private-video", "private-video-continue"]
+        guard ["chat", "scene-chat", "image", "private-image", "private-image-pair", "private-image-models", "video", "video-from-image", "private-video", "private-video-continue", "video-continue"]
             .contains(action) else { throw APIError.input }
         let url = try lumiURL(action)
         var endpoint = request(url, method: "POST")

@@ -16,8 +16,8 @@ public struct AgentDestination: Codable, Equatable, Sendable {
             throw PhoneAgentError.invalid("Læs \(readTool) først og kopiér calendarID, sourceID, calendarName og sourceName fra den valgte destination.")
         }
         let wanted=Self(calendarID:calendarID,sourceID:sourceID,calendarName:calendarName,sourceName:sourceName)
-        guard task.receipts.contains(where: { receipt in
-            receipt.tool == readTool && receipt.verified &&
+        guard task.currentReceipts.contains(where: { receipt in
+            receipt.tool == readTool && receipt.verified && !task.deletedResults.contains(receipt.id) &&
             (try? JSONDecoder().decode(Snapshot.self,from:Data(receipt.output.utf8)))?.destinations.contains(wanted) == true
         }) else { throw PhoneAgentError.invalid("Destination og konto matcher ikke en kontrolleret læsning i denne opgave. Læs dem igen før godkendelse.") }
         return wanted

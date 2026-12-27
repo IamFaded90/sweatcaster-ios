@@ -187,7 +187,8 @@ import SwiftUI
     private var recorder: AVAudioRecorder?
     private var clock: Task<Void, Never>?
     private var generation = UUID()
-    func start() {
+    func start() { start(maximum: 30) }
+    func start(maximum: Double) {
         guard !recording, !waiting else { return }
         let requested = generation
         waiting = true; notice = nil
@@ -205,7 +206,7 @@ import SwiftUI
                 recorder = capture; url = file; recording = true; seconds = 0
                 clock = Task { while !Task.isCancelled, recording {
                     seconds = recorder?.currentTime ?? seconds
-                    if seconds >= 30 || recorder?.isRecording != true { stop(); return }
+                    if seconds >= min(180, max(1, maximum)) || recorder?.isRecording != true { stop(); return }
                     do { try await Task.sleep(for: .milliseconds(250)) } catch { return }
                 } }
             } catch {

@@ -17,6 +17,9 @@ struct ChatSidebarView: View {
     let marks: [UUID: ChatShelfMark]
     let changeMark: (UUID, ChatShelfAction) -> Void
     @State private var showArchive = false
+    @State private var deletionTarget: SavedAgentSession?
+    @State private var renameID: UUID?
+    @State private var renameText = ""
     private var visibleSessions: [SavedAgentSession] {
         sessions.filter { (marks[$0.id]?.archived == true) == showArchive }
     }
@@ -115,12 +118,73 @@ struct ChatSidebarView: View {
         .scrollDismissesKeyboard(.interactively)
         .foregroundStyle(palette.text)
         // The entire enclosing drawer already has its own FadedBackground.
+        .confirmationDialog("Slet samtalen?", isPresented: Binding(
+            get: { deletionTarget != nil }, set: { if !$0 { deletionTarget = nil } }
+        ), presenting: deletionTarget) { target in
+            if hasLiveTask(target) {
+                Button("OK", role: .cancel) { deletionTarget = nil }
+            } else {
+                Button("Slet samtale", role: .destructive) {
+                    deletionTarget = nil
+                    changeMark(target.id, .delete)
+                }
+                Button("Annuller", role: .cancel) { deletionTarget = nil }
+            }
+        } message: { target in
+            Text(deletionMessage(target))
+        }
+        .alert("Omdøb samtale", isPresented: Binding(
+            get: { renameID != nil }, set: { if !$0 { renameID = nil } }
+        )) {
+            TextField("Titel på samtalen", text: $renameText)
+            Button("Gem titel") {
+                if let renameID { changeMark(renameID, .rename(renameText)) }
+                renameID = nil
+            }
+            Button("Brug automatisk titel") {
+                if let renameID { changeMark(renameID, .rename(nil)) }
+                renameID = nil
+            }
+            Button("Annuller", role: .cancel) { renameID = nil }
+        } message: {
+            Text("Titlen vises i historikken i stedet for første besked. Ryd feltet og gem, eller brug automatisk titel, for at gå tilbage til første besked som titel.")
+        }
+    }
+
+    /// Sand, mens en telefonopgave i samtalen reelt er i gang. Samme
+    /// tilstande som ChatShelfTaskStatus viser i listen (i kø, arbejder,
+    /// på pause, afventer godkendelse). Selve sletningen i ChatView-laget
+    /// tjekker igen, før noget fjernes.
+    private func hasLiveTask(_ session: SavedAgentSession) -> Bool {
+        let ownerID = session.activeOwnerID ?? owner
+        return session.turns.contains { turn in
+            guard let id = turn.phoneTaskID else { return false }
+            return PhoneAgentCoordinator.shared.records.contains {
+                $0.id == id && $0.owner == ownerID &&
+                    ($0.state == .queued || $0.state == .running || $0.state == .paused || $0.state == .awaitingApproval)
+            }
+        }
+    }
+
+    /// Ærlig omfangstekst: kun det, en session reelt ejer, loves slettet.
+    /// En session ejer sine beskeder (ChatArchive), sin kladde og sin
+    /// shelf-metadata. Noter er globale, genererede billeder/medier er
+    /// filer i appens biblioteker, og telefonopgaver er egne poster i
+    /// PhoneAgentCoordinator — ingen af delene fjernes her.
+    private func deletionMessage(_ session: SavedAgentSession) -> String {
+        if hasLiveTask(session) {
+            return "Der kører en opgave i denne samtale lige nu (se status i listen). Stop eller vent på opgaven, før samtalen kan slettes."
+        }
+        var text = "Alle beskeder i samtalen og dens kladde slettes for altid. Det kan ikke fortrydes."
+        if session.id == selectedID {
+            text += " Samtalen er åben lige nu; den lukkes, og en ny tom samtale åbnes."
+        }
+        text += " Noter, filer og billeder, som er gemt andre steder i appen, slettes ikke. Opgaver, der allerede er oprettet, slettes heller ikke her."
+        return text
     }
 
     private var historyHeader: some View {
         HStack(spacing: FadedSpacing.m) {
-            FadedArtwork(.mark).frame(width: 26, height: 29)
-                .accessibilityHidden(true)
             Button(action: newChat) {
                 Label("Ny samtale", systemImage: "square.and.pencil")
                     .font(FadedTypography.action)
@@ -246,10 +310,14 @@ struct ChatSidebarView: View {
     private func row(_ item: ShelfRow) -> some View {
         let session = item.session
         let selected = session.id == selectedID
-        let title = session.turns.first?.prompt ?? "Kladde uden titel"
-        let isBranch = session.turns.first?.branchSource != nil
         let mark = marks[session.id] ?? ChatShelfMark()
+        // Brugerens egen titel vinder over den automatiske (første besked).
+        let title = mark.customTitle ?? session.turns.first?.prompt ?? "Kladde uden titel"
+        let isBranch = session.turns.first?.branchSource != nil
         let bookmark = item.summary.bookmark
+        // Slet/omdøb bor i sessionMenu ved hver række. Der er bevidst ingen
+        // swipeActions her: rækkerne bor i en LazyVStack i en ScrollView,
+        // og SwiftUI hædrer kun swipeActions i en List.
         return HStack(spacing: 4) {
             openButton(session, summary: item.summary, title: title, selected: selected, isBranch: isBranch)
             sessionMenu(session, mark: mark, bookmark: bookmark, title: title)
@@ -301,6 +369,13 @@ struct ChatSidebarView: View {
             Button(mark.archived ? "Gendan i samtaler" : "Arkivér", systemImage: mark.archived ? "arrow.uturn.backward" : "archivebox") {
                 changeMark(session.id, .archive)
             }
+            Button("Omdøb samtale", systemImage: "pencil") {
+                renameText = mark.customTitle ?? title
+                renameID = session.id
+            }
+            Button("Slet samtale", systemImage: "trash", role: .destructive) {
+                deletionTarget = session
+            }
         } label: {
             Image(systemName: bookmark == nil ? "ellipsis" : "bookmark.fill")
                 .frame(width: 44, height: 44).contentShape(Rectangle())
@@ -310,7 +385,7 @@ struct ChatSidebarView: View {
 
 }
 
-enum ChatShelfAction { case pin, archive, bookmark(UUID) }
+enum ChatShelfAction { case pin, archive, bookmark(UUID), rename(String?), delete }
 
 @MainActor private struct ChatShelfTaskStatus: View {
     let id: UUID
@@ -336,15 +411,111 @@ extension ChatView {
     private static let chatShelfKey = "faded.chat.shelf.v1"
 
     func changeShelfMark(_ session: UUID, _ action: ChatShelfAction) {
+        // Slet og omdøb er ikke rene mærker: sletning rammer arkivets ejer
+        // (ChatArchive), og omdøbning skriver kun titlen i shelf-metadata.
+        // Begge går gennem samme changeMark-kanal som pin/arkiv/bogmærke,
+        // så ChatSidebarView ikke behøver nye callbacks.
+        switch action {
+        case .delete:
+            deleteConversation(session)
+            return
+        case .rename(let title):
+            var next = chatShelf
+            ChatShelfMark.change(&next, session: session) { $0.setCustomTitle(title) }
+            saveChatShelf(next)
+            return
+        case .pin, .archive, .bookmark:
+            break
+        }
         var next = chatShelf
         ChatShelfMark.change(&next, session: session) { mark in
             switch action {
             case .pin: mark.togglePin()
             case .archive: mark.toggleArchive()
             case .bookmark(let turn): mark.toggleBookmark(turn)
+            case .rename, .delete: break
             }
         }
         saveChatShelf(next)
+    }
+
+    /// Reel sletning af én samtale. Ejeren af beskederne er ChatArchive;
+    /// dertil ryddes samtalens kladde (samme vej som clearCurrentChat) og
+    /// dens shelf-metadata. Noter, filer/billeder i appens biblioteker og
+    /// allerede oprettede opgaver røres ikke — dialogteksten i
+    /// ChatSidebarView siger præcis det samme.
+    func deleteConversation(_ targetID: UUID) {
+        guard task == nil else {
+            chatNotice = "Vent, til det igangværende svar er færdigt, før du sletter en samtale."
+            return
+        }
+        let target = historySessions.first { $0.id == targetID } ?? archivedSessions.first { $0.id == targetID }
+        if let target, conversationHasLiveTask(target) {
+            chatNotice = "Samtalen har en igangværende opgave. Stop eller vent på opgaven, før samtalen kan slettes."
+            return
+        }
+        // Samme spærre som clearCurrentChat: en PC-besked i udbakken til
+        // netop denne samtale kunne ellers genskabe den ved levering.
+        guard !outboxEntries.contains(where: { $0.sessionID == targetID }) else {
+            chatNotice = "Samtalen har en besked i udbakken til PC. Fjern den fra udbakken, før samtalen kan slettes."
+            return
+        }
+        do {
+            try MigratedAppData.shared.saveChatDraft("", sessionKey: AppStorageKeys.chatSession(targetID.uuidString))
+            try ChatArchive.remove(targetID)
+        } catch {
+            AppDiagnostics.record(error)
+            chatNotice = "Samtalen kunne ikke slettes. Prøv igen."
+            return
+        }
+        // Sessionslisten fletter gemte slots ind (ChatArchive.sessions()),
+        // så sletningen skal også ramme slots med samme session-id —
+        // ellers genopstår samtalen fra et gammelt adressebaseret slot.
+        ChatArchive.removeFromSlots(targetID)
+        // Scoped kladder kan ligge under ældre storageKey-/ejer-varianter
+        // af draftKey-mønstret; ryd alle nøgler med samtalens id som
+        // sidste led, ikke kun denne instans' egne to kombinationer.
+        let draftSuffix = "." + targetID.uuidString.lowercased()
+        for key in UserDefaults.standard.dictionaryRepresentation().keys
+        where key.lowercased().hasSuffix(draftSuffix) {
+            UserDefaults.standard.removeObject(forKey: key)
+        }
+        var switched = true
+        if targetID == sessionID {
+            // Den åbne samtale: skift til en ny tom samtale uden checkpoint,
+            // så den slettede ikke gemmes igen — samme vej som clearCurrentChat.
+            let empty = SavedAgentSession(id: UUID(), turns: [], toolSteps: [], pending: false,
+                                          routeChoice: routeChoice, activeOwnerID: preferenceOwnerID)
+            switched = switchConversation(to: empty, checkpoint: false)
+            if switched {
+                activePhoneTaskID = nil
+                favoritesOnly = false
+                composerFocused = false
+            }
+        } else {
+            refreshHistorySessions()
+        }
+        // Succes meldes kun, når samtalen verificeret er væk fra den
+        // flettede sessionsliste — aldrig på trods af et mislykket skift
+        // eller en slot-kopi, der stadig findes.
+        let stillPresent = ChatArchive.sessions().contains { $0.id == targetID }
+        if switched && !stillPresent {
+            if chatShelf[targetID] != nil { saveChatShelf(chatShelf.filter { $0.key != targetID }) }
+            chatNotice = "Samtalen er slettet."
+        } else {
+            chatNotice = "Samtalen kunne ikke slettes helt — den ligger i en gemt kopi på denne iPhone. Prøv igen."
+        }
+    }
+
+    private func conversationHasLiveTask(_ session: SavedAgentSession) -> Bool {
+        let ownerID = session.activeOwnerID ?? preferenceOwnerID
+        return session.turns.contains { turn in
+            guard let id = turn.phoneTaskID else { return false }
+            return PhoneAgentCoordinator.shared.records.contains {
+                $0.id == id && $0.owner == ownerID &&
+                    ($0.state == .queued || $0.state == .running || $0.state == .paused || $0.state == .awaitingApproval)
+            }
+        }
     }
 
     func toggleReadingMarker(_ turn: UUID) {

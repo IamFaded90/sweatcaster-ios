@@ -3,6 +3,26 @@ import PhoneAgentCore
 @testable import SweatCaster
 
 final class AssistantScriptTests: XCTestCase {
+    @MainActor func testReminderValidationBeforeApproval() throws {
+        let destination = AgentDestination(calendarID: "test", sourceID: "source", calendarName: "Demo", sourceName: "Fixture")
+        var task = AgentRecord(owner: UUID(), goal: "Opret påmindelse", model: "local")
+        let lookup = AgentCall(tool: "reminder_list", input: "")
+        let snapshot = AgentDestination.Snapshot(summary: "Test", destinations: [destination])
+        task.receipts = [.init(call: lookup, output: String(decoding: try JSONEncoder().encode(snapshot), as: UTF8.self), verified: true)]
+        func call(_ length: Int) throws -> AgentCall {
+            let input = ["calendarID":"test", "sourceID":"source", "calendarName":"Demo", "sourceName":"Fixture",
+                         "due":"2099-12-01T10:00:00Z", "title":String(repeating:"Ø", count:length)]
+            return AgentCall(tool: "reminder_create", input: String(decoding: try JSONEncoder().encode(input), as: UTF8.self))
+        }
+        XCTAssertNoThrow(try PhoneAgentTools.validate(call(160), task: task))
+        for length in [161, 500] { XCTAssertThrowsError(try PhoneAgentTools.validate(call(length), task: task)) }
+        task.deletedResults.insert(lookup.id)
+        XCTAssertThrowsError(try PhoneAgentTools.validate(call(160), task: task))
+        task.deletedResults = []
+        task.revisionReceiptStart = 1
+        XCTAssertThrowsError(try PhoneAgentTools.validate(call(160), task: task))
+    }
+
     func testRequestRequiresOneBoundedInputAndSafeResultName() throws {
         let valid = AssistantScriptRequest(name: "sum.json", code: "return JSON.parse(input).reduce((a,b)=>a+b,0)", fileID: nil, input: "[1,2]")
         XCTAssertEqual(try AssistantScriptRequest.decode(String(decoding: JSONEncoder().encode(valid), as: UTF8.self)), valid)

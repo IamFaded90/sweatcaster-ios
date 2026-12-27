@@ -5,6 +5,11 @@ import YouTubeKit
 @testable import SweatCaster
 
 final class MusicCatalogTests: XCTestCase {
+    func testUnrecognisedFormatIsNotEmptyResults() throws {
+        XCTAssertThrowsError(try MusicCatalog.tracks(in: #"ytInitialData = {"unknownLayout":[]}"#))
+        XCTAssertTrue(try MusicCatalog.tracks(in: #"ytInitialData = {"messageRenderer":{"text":{"simpleText":"Ingen resultater"}}}"#).isEmpty)
+    }
+
     @MainActor func testApplyingRevisedMixPreservesPausedPositionAndCurrentItem() {
         let player = MusicPlayer.shared
         let tracks = (0..<4).map { MusicTrack(id: String(format: "%011d", $0), title: "Sang \($0)", artist: "Test", duration: 90) }

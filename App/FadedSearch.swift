@@ -48,7 +48,7 @@ enum FadedSearchSource: String, Hashable, Sendable {
 }
 
 enum FadedSearchDestination: Hashable, Sendable {
-    case chat(query: String)
+    case chat(query: String, turnID: UUID? = nil)
     case bot(id: UUID)
     case video(jobID: String?)
     case savedVideo(URL)

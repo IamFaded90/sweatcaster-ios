@@ -903,7 +903,7 @@ private struct WorkSticker: Shape {
     }
 
     @ViewBuilder private func botActions(_ bot: VillageBot) -> some View {
-        Button("Chat", systemImage: "bubble.left") { routeToOwner(bot.id) { chat = $0 } }
+        Button("Chat", systemImage: FadedActionSymbol.chat) { routeToOwner(bot.id) { chat = $0 } }
             .frame(minHeight: 44)
         Button("Arbejdsrum", systemImage: "iphone") { routeToOwner(bot.id) { workspace = $0 } }
             .frame(minHeight: 44)

@@ -566,6 +566,8 @@ final class VideoPlayerManager {
         return time.clamped(to: range)
     }
 
+    var splitPositionInOriginal: Double { sourceTime(forTimelineTime: currentTime) }
+
     private func sourceTime(forTimelineTime time: Double) -> Double {
         PlaybackTimeMapping.sourceTime(
             forTimelineTime: time,

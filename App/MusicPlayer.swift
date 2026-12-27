@@ -123,6 +123,10 @@ import UIKit
         defer { refreshIsland(stop: true) }
         if let saved = try? MusicPlaybackSnapshot.load() {
             queue = saved.queue; index = saved.index; position = saved.resumePosition
+            if let order = saved.originalOrder {
+                queueBeforeShuffle = MusicPlaybackSnapshot.originalQueue(order, from: saved.queue)
+                isShuffled = true
+            }
             duration = saved.queue[saved.index].duration; repeatAll = saved.repeats; repeatOne = saved.repeatsOne; restoreAt = saved.resumePosition
             miniPlayerDismissed = saved.miniPlayerDismissed
             playlistID = saved.playlistID
@@ -383,9 +387,7 @@ import UIKit
         }
         // Numre fjernet under blandingen udelades; numre tilføjet under
         // blandingen beholdes til sidst i den rækkefølge, de står i køen.
-        let kept = original.filter { track in queue.contains { $0.id == track.id } }
-        let added = queue.filter { track in !original.contains { $0.id == track.id } }
-        queue = kept + added
+        queue = MusicPlaybackSnapshot.originalQueue(original.map(\.id), from: queue)
         index = queue.firstIndex { $0.id == current.id } ?? 0
         isShuffled = false
         queueBeforeShuffle = nil
@@ -833,7 +835,7 @@ import UIKit
             }
             try MusicPlaybackSnapshot(queue: queue, index: index, position: position,
                                       repeats: repeatAll, repeatsOne: repeatOne, miniPlayerDismissed: miniPlayerDismissed,
-                                      playlistID: playlistID).save()
+                                      playlistID: playlistID, originalOrder: isShuffled ? queueBeforeShuffle?.map(\.id) : nil).save()
             lastSavedPosition = position
         } catch { notice = "Afspilningen kunne ikke gemmes til næste gang." }
     }

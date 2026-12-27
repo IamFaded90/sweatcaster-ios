@@ -3,6 +3,18 @@ import XCTest
 @testable import SweatCaster
 
 final class StudioImageDraftTests: XCTestCase {
+    func testLocalLooksKeepSubjectAndExpandOnlyOnce() throws {
+        for look in StudioLook.allCases {
+            let style = try XCTUnwrap(StudioImageStyle.named(look.rawValue))
+            let text = try XCTUnwrap(look.applying(to: StudioImageDraft("Min hytte"), reference: false))
+            XCTAssertEqual(StudioImageDraft.localPrompt(text), "Min hytte, " + style.addition)
+            XCTAssertEqual(StudioImageDraft.localPrompt(text + ", " + style.addition), "Min hytte, " + style.addition)
+            XCTAssertNil(look.applying(to: StudioImageDraft(String(repeating: "x", count: 2000)), reference: false))
+            let edit = try XCTUnwrap(look.applying(to: StudioImageDraft(""), reference: true))
+            XCTAssertFalse(edit.contains(look.subject))
+        }
+    }
+
     func testStyleAloneDoesNotCountAsSubject() {
         for value in ["", "   ", "Foto:", "Akvarel: ", "Tegning: \n  "] {
             XCTAssertFalse(StudioImageDraft(value).hasSubject)

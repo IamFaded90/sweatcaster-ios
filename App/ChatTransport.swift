@@ -339,7 +339,7 @@ extension ChatView {
     }
 
     func permittedHistory(for source: ReplySource) -> [ChatTurn] {
-        ChatTurn.replayHistory(turns, tasks: turns.contains { $0.phoneTaskID != nil } ? PhoneAgentCoordinator.shared.records : [],
+        ChatTurn.replayHistory(turns.filter { $0.source != PhoneServiceAccess.helpSource }, tasks: turns.contains { $0.phoneTaskID != nil } ? PhoneAgentCoordinator.shared.records : [],
                                owner: preferenceOwnerID, main: Self.mainPreferenceOwnerID, destination: source.rawValue,
                                local: ReplySource.phone.rawValue, status: PhoneServiceAccess.statusSource)
     }
@@ -367,7 +367,9 @@ extension ChatView {
 
     func send() { send(via: nil) }
 
-    func send(via requested: ResolvedRoute?) {
+    func send(via requested: ResolvedRoute?) { send(via: requested, replacing: nil) }
+
+    func send(via requested: ResolvedRoute?, replacing editID: UUID?) {
         guard !ownerNeedsSelection else { chatNotice = "Vælg en AI til samtalen først."; return }
         guard !photoImportBusy else { chatNotice = "Vent til billedet er klar."; return }
         // A cached picker preview is never proof a model is still installed.
@@ -377,16 +379,25 @@ extension ChatView {
         // Check the exact first line that will be sent, even after leading
         // blank lines from paste or dictation are removed.
         let message = draft.trimmingCharacters(in: .whitespacesAndNewlines)
-        let isMethod = AgentSkillLibrary.hasPhoneMethod(message)
-        if !demo, task == nil, route.source == .phone, preferenceOwnerID != VillageBot.lumiID,
-           stagedPhoto == nil, imageRevision == nil, attachedNote == nil, attachedQuote == nil,
-           attachedDocument == nil,
-           AgentMailEvidence.asksForAccessStatus(message) || ChatRequestPolicy.asksAboutWeb(message) {
+        if !demo, task == nil, attachedDocument == nil, stagedPhoto == nil, imageRevision == nil,
+           attachedNote == nil, attachedQuote == nil, preferenceOwnerID != VillageBot.lumiID,
+           let command = AssistantToolCatalog.arcadeCommand(message) {
             dictation.stop()
             composerFocused = false
-            turns.append(ChatTurn(prompt: message, reply: ChatRequestPolicy.asksAboutWeb(message)
-                                  ? AgentInternetTools.webStatus(owner: preferenceOwnerID) : PhoneServiceAccess.gmailStatus(owner: preferenceOwnerID),
-                                  source: PhoneServiceAccess.statusSource, createdAt: .now, agentOwnerID: preferenceOwnerID))
+            draft = ""; savedDraft = ""
+            arcadeCommand = command
+            return
+        }
+        let isMethod = AgentSkillLibrary.hasPhoneMethod(message)
+        if !demo, task == nil, preferenceOwnerID != VillageBot.lumiID,
+           stagedPhoto == nil, imageRevision == nil, attachedNote == nil, attachedQuote == nil,
+           attachedDocument == nil,
+           let help = PhoneServiceAccess.localHelp(message, owner: preferenceOwnerID, includeAccountStatus: route.source == .phone) {
+            dictation.stop()
+            composerFocused = false
+            acceptEdit(editID)
+            turns.append(ChatTurn(prompt: message, reply: help.reply,
+                                  source: help.source, createdAt: .now, agentOwnerID: preferenceOwnerID))
             draft = ""
             savedDraft = ""
             chatNotice = nil
@@ -445,7 +456,9 @@ extension ChatView {
         dictation.stop()
         let originalDraft = draft
         let hasSharedMaterial = attachedNote != nil || attachedQuote != nil || attachedDocument != nil
-        let replayableTurns = permittedHistory(for: route.source)
+        let excluded = Set(editID.flatMap { id in turns.firstIndex(where: { $0.id == id }) }
+            .map { turns[$0...].map(\.id) } ?? [])
+        let replayableTurns = permittedHistory(for: route.source).filter { !excluded.contains($0.id) }
         let previousTurn = replayableTurns.last
         let goal = (isMethod || hasSharedMaterial) ? message : AgentChatIntent.lookupGoal(message,
             previousPrompt: previousTurn?.prompt, previousReply: previousTurn?.reply)
@@ -501,11 +514,19 @@ extension ChatView {
             chatNotice = "Telefonmodellen er ikke klar. Din kladde bliver gemt."
             return
         }
-        if !isMethod, !demo, !conversationOnly, (route.source == .phone || route.source == .pc), attachedNote == nil, attachedQuote == nil, attachedDocument == nil {
-            outgoing = workingContext(for: route.source)?.append(to: outgoing) ?? outgoing
+        guard task == nil, !message.isEmpty else { chatNotice = "Vent på det aktuelle svar og skriv en besked."; return }
+        let includeContext = !isMethod && !demo && !conversationOnly && (route.source == .phone || route.source == .pc)
+            && attachedNote == nil && attachedQuote == nil && attachedDocument == nil
+        guard let checked = AssistantWorkingContext.checkedMessage(outgoing,
+                context: includeContext ? workingContext(for: route.source) : nil, owner: preferenceOwnerID) else {
+            chatNotice = "Besked og bilag skal kunne være i 2.000 tegn. Forkort teksten eller fjern arbejdsvalget. Kladden er bevaret."
+            return
         }
-        guard task == nil, !message.isEmpty, outgoing.unicodeScalars.count <= 2000,
-              canSend(to: selected, explicit: requested != nil) else { return }
+        outgoing = checked
+        guard canSend(to: selected, explicit: requested != nil) else {
+            chatNotice = "Forbindelsen er ikke klar. Din tekst er bevaret."
+            return
+        }
         let source = selected.source
         let phoneReplyModel = selected.modelID ?? phoneModel
         // Decide after dispatch so a possible read never changes the chosen
@@ -523,7 +544,7 @@ extension ChatView {
         let messagePassages = (document?.passages.map(\.text) ?? []) +
             [noteDestination == source ? attachedNote : nil, quoteDestination == source ? attachedQuote : nil].compactMap { $0 }
         let routeGrok = source == .grok && !demo
-        let scoped = source == route.source ? replayableTurns : permittedHistory(for: source)
+        let scoped = source == route.source ? replayableTurns : permittedHistory(for: source).filter { !excluded.contains($0.id) }
         let collectionQuestion = message.lowercased().hasPrefix("kortsamling:")
         let toolbox = source == .grok || demo || conversationOnly || intent == .clarifyWeather ? nil : sharedToolbox(original: goal, source: source)
         let toolRules = toolbox.map { AgentLocalTool.instructions + $0.instructions } ?? ""
@@ -532,9 +553,13 @@ extension ChatView {
         let modelPreferences = preferences + (toolRules.isEmpty ? [] : [toolRules])
         let modelMessage = source == .pc && !collectionQuestion
             ? enhancedPrompt(includePCExcerpts ? ChatHandoff.pcMessage(outgoing, turns: scoped) : outgoing, preferences: preferences) : outgoing
+        if source == .pc && modelMessage.unicodeScalars.count > 2_000 {
+            chatNotice = "Beskeden med kontekst fylder over 2.000 tegn. Forkort den og prøv igen."
+            return
+        }
         clearPCFallbackAction()
         if source == .pc && canQueuePC, let address = pcTargetAddress {
-            queuePCMessage(message, outgoing: modelMessage, address: address, modelID: route.modelID)
+            queuePCMessage(message, outgoing: modelMessage, address: address, modelID: route.modelID, replacing: editID)
             return
         }
         let history = phoneHistory(for: outgoing, from: source == .pc && !includePCExcerpts ? [] : scoped, local: source == .phone)
@@ -554,6 +579,7 @@ extension ChatView {
             turn.source = "Telefon"
             turn.replyModelID = phoneReplyModel
         }
+        acceptEdit(editID)
         turns.append(turn)
         let turnID = turn.id
         status = "Venter på svar…"
@@ -750,6 +776,7 @@ extension ChatView {
                 try StudioImageFiles.prepare(directory)
                 let file = try LocalFileStore.safeWriteURL(destination, within: directory)
                 var saved = false
+                let imageSeed = UInt32.random(in: 1...UInt32.max)
                 defer { if !saved { try? FileManager.default.removeItem(at: file) } }
                 if let revision {
                     let data = try await ChatImageRevision.render(revision, instruction: prompt, api: onPC ? pc : nil)
@@ -765,7 +792,7 @@ extension ChatView {
                         let thermal = ProcessInfo.processInfo.thermalState
                         guard thermal != .serious, thermal != .critical else { throw StudioImageInterruption.heat }
                         _ = try await StudioImageGeneration.render(model: model, prompt: prompt,
-                                                                   seed: UInt32.random(in: 1...UInt32.max), destination: file)
+                                                                   seed: imageSeed, destination: file)
                     }
                 } else {
                     throw PhoneModelError.unavailable
@@ -777,6 +804,14 @@ extension ChatView {
                     before: revision?.bytes, instruction: prompt, api: onPC ? pc : nil)
                 guard let index = turnIndex(id) else { return }
                 turns[index].reply = (revision == nil ? "Billede klar." : "Ny version klar. Originalen er bevaret.") + "\n\n" + visual
+                let details = StudioImageDetails(prompt: prompt,
+                    seed: !onPC && revision == nil ? imageSeed : nil,
+                    model: onPC ? "PC · generisk" : (revision == nil ? model?.id : nil))
+                do {
+                    let bytes = try JSONEncoder().encode(details)
+                    guard bytes.count <= 32_768 else { throw LocalFileStore.Failure.tooLarge }
+                    try LocalFileStore.writeBytes(bytes, to: file.appendingPathExtension("json"), within: directory)
+                } catch { AppDiagnostics.record(error) }
                 if imageRevision == revision { imageRevision = nil }
                 saved = true
                 AssistantContextStore.shared.publish(.init(id: "image:" + file.lastPathComponent, kind: .image,
@@ -800,11 +835,12 @@ extension ChatView {
         }
     }
 
-    private func queuePCMessage(_ prompt: String, outgoing: String, address: String, modelID: String?) {
-        guard canQueuePC, pcTargetAddress == address, let pcQueueTargetID else { return }
+    private func queuePCMessage(_ prompt: String, outgoing: String, address: String, modelID: String?, replacing editID: UUID?) {
+        guard canQueuePC, pcTargetAddress == address, let pcQueueTargetID else { chatNotice = "PC-forbindelsen er ændret. Prøv igen."; return }
         do {
             let entry = try PCChatOutbox().enqueue(address: address, targetID: pcQueueTargetID, prompt: prompt,
                                                    message: outgoing, sessionID: sessionID, modelID: modelID, owner: preferenceOwnerID)
+            acceptEdit(editID)
             turns.append(entry.chatTurn(notice: "Venter på PC"))
             attachedNote = nil
             attachedQuote = nil
@@ -859,7 +895,7 @@ extension ChatView {
     }
 
     func replyAttribution(for turn: ChatTurn) -> String {
-        if turn.source == PhoneServiceAccess.statusSource { return PhoneServiceAccess.statusSource }
+        if let label = turn.source, label == PhoneServiceAccess.statusSource || label == PhoneServiceAccess.helpSource { return label }
         let source = (turn.branchSource == nil ? "" : "Gren · ") + (turn.source ?? "AI")
         if turn.imageRequest == true {
             if let id = turn.replyModelID, let model = StudioImageModel(rawValue: id) {
@@ -1009,7 +1045,7 @@ extension ChatView {
             try await api.chat(input) { event in
                 await MainActor.run {
                     guard !Task.isCancelled, let index = turnIndex(turnID) else { return }
-                    receive(type: event.type, content: event.content, index: index, buffer: buffer)
+                    receive(event, index: index, buffer: buffer)
                 }
             }
             try Task.checkCancellation()
@@ -1049,8 +1085,9 @@ extension ChatView {
         return AppErrorPresentation(error).title
     }
 
-    private func receive(type: String, content: String, index: Int, buffer: ChatDeltaBuffer) {
-        switch type {
+    private func receive(_ event: ChatEvent, index: Int, buffer: ChatDeltaBuffer) {
+        let content = event.content
+        switch event.type {
         case "tool_status":
             let step: String = switch content {
             case "Waiting for the one model slot.": "Venter på, at PC’ens modelplads bliver ledig."
@@ -1072,11 +1109,11 @@ extension ChatView {
             }
             guard !step.isEmpty else { return }
             status = step
-            if searchSteps.last != step {
-                searchSteps.append(step)
-                if searchSteps.count > 30 { searchSteps.removeFirst() }
-                save(pending: true)
-            }
+        case "tool_result":
+            guard let step = event.confirmedStep else { return }
+            searchSteps.append("✓ " + step)
+            if searchSteps.count > 30 { searchSteps.removeFirst() }
+            save(pending: true)
         case "text":
             guard buffer.append(content) else { return }
             let text = safeText(buffer.text)

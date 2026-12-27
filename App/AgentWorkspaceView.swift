@@ -1,3 +1,4 @@
+import CastBrowserFeature
 import SwiftUI
 import UniformTypeIdentifiers
 
@@ -431,7 +432,7 @@ import UniformTypeIdentifiers
                 LumiStudioTile(title: "Alle opgaver og resultater", symbol: "checklist", picture: MuseTool.office.artwork)
             }.buttonStyle(MusePress())
             NavigationLink { AgentBrowserView(bot: bot, model: selectedModel) } label: {
-                toolLabel("Agentens browser", detail: "Se siden live, tag over, og vend tilbage til samme opgave. Resultatet gemmes i arbejdsrummet.", icon: "globe")
+                toolLabel("Agentens browser", detail: "Se siden live, tag over, og vend tilbage til samme opgave. Resultatet gemmes i arbejdsrummet.", icon: FadedActionSymbol.browser)
             }.buttonStyle(.plain)
             NavigationLink { AgentLocalCodeView(bot: bot, model: selectedModel, embeddedInNavigation: true, onResult: fileAction) } label: {
                 toolLabel("Lav et lille værktøj", detail: "Beskriv fx en beregner. Se koden, prøv den, og gem den til næste gang.", icon: "curlybraces")

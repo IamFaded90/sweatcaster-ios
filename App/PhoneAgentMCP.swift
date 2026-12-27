@@ -3,39 +3,7 @@ import Logging
 import MCP
 import PhoneAgentCore
 
-/// One schema for discovery, encoding and decoding. The original, validated
-/// argument stays in the journal. MCP cannot replace it by an equivalent-looking
-/// string (for example changing a calendar destination or a document ID).
-private struct PhoneToolArguments {
-    let field: String
-    let days: Int?
-    let requiresURL: Bool
-    let empty: Bool
-    init(_ spec: AgentToolSpec) {
-        days = spec.name == "calendar_list" ? 365 : spec.name == "date" ? 3650 : nil
-        requiresURL = spec.name == "web_read"
-        empty = spec.allowsEmptyQuery || ["reminder_list","workspace_list","list_pages"].contains(spec.name)
-        switch spec.name {
-        case "date", "calendar_list": field = "days"
-        case "calculator": field = "expression"
-        case "web_read": field = "url"
-        case "contacts_find": field = "name"
-        case "mail_read": field = "messageOrThreadID"
-        case "memory_remember": field = "statement"
-        case "web_search", "memory_search", "task_recall", "mail_find", "reminder_list": field = "query"
-        case "calendar_create": field = "eventJSON"
-        case "reminder_create": field = "reminderJSON"
-        case "document_create": field = "document"
-        case "workspace_read": field = "fileID"
-        default: field = "input"
-        }
-    }
-    var schema: [String: Any] {
-        var prop: [String: Any] = ["type": "string", "minLength": empty || field == "input" ? 0 : 1]
-        if let days { prop = ["type": "integer", "minimum": -days, "maximum": days] }
-        if requiresURL { prop["format"] = "uri"; prop["pattern"] = "^https://" }
-        return ["type": "object", "properties": [field: prop], "required": [field], "additionalProperties": false]
-    }
+private extension AgentToolSpec.Fields {
     func encode(_ input: String) throws -> [String: MCP.Value] {
         let invalid = PhoneAgentError.invalid("Ugyldigt felt i værktøjskaldet: " + field)
         if let days {
@@ -57,7 +25,7 @@ private struct PhoneToolArguments {
                      execute: @escaping @MainActor (AgentCall, AgentRecord) async throws -> AgentReceipt) async throws -> AgentReceipt {
         let client = MCP.Client(name: "FadedAI-iPhone", version: "1")
         guard let spec = specs.first(where: { $0.name == call.tool }) else { throw PhoneAgentError.missing }
-        let args = try PhoneToolArguments(spec).encode(call.input)
+        let args = try spec.fields.encode(call.input)
         let transport = PhoneAgentTransport(specs: specs) { name, input in
             guard name == call.tool, input == args else { throw PhoneAgentError.invalid("MCP-kaldet matcher ikke det gemte trin.") }
             try Task.checkCancellation()
@@ -115,7 +83,7 @@ private actor PhoneAgentTransport: MCP.Transport {
             case "tools/list":
                 response["result"] = ["tools": specs.map { spec in
                     ["name": spec.name, "description": spec.summary,
-                     "inputSchema": PhoneToolArguments(spec).schema,
+                     "inputSchema": spec.fields.schema,
                      "annotations": ["readOnlyHint": !spec.changesData, "idempotentHint": spec.replaySafe]] as [String: Any]
                 }]
             case "tools/call":

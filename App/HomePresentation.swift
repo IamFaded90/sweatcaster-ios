@@ -23,7 +23,7 @@ extension Home {
 
     private var homePresentation: some View {
         return ZStack {
-            homeBackground
+            homeBackground.fadedWallpaperPaused(!model.needsPairing || enteredWithoutPC)
             if !model.needsPairing || enteredWithoutPC {
                 homeFeedback
                     .safeAreaInset(edge: .leading, spacing: 0) {
@@ -91,7 +91,7 @@ extension Home {
             }
             PhoneFilmResume.remember(.init(filmID: playing.resumeID, title: playing.title,
                 episodeID: playing.episodeID, playerID: playing.route, position: playing.position,
-                confirmed: true, updated: .now))
+                confirmed: true, updated: .now), explicitSeek: playing.explicitSeek)
         }
         .background {
             RenderActivityMonitor(model: model, pcRevision: renderActivityKey, pairing: renderActivityPairing,
@@ -108,6 +108,14 @@ extension Home {
         // Navigation only. A URL can never approve a request or control a receiver.
         guard !privateStudioPresented, url.user == nil, url.password == nil, url.port == nil,
               let host = url.host, url.query == nil, url.fragment == nil else { return nil }
+        if host == "cast", !url.path.isEmpty {
+            guard !model.isDemo, let token = UUID(uuidString: String(url.path.dropFirst())),
+                  url.absoluteString.lowercased() == "fadedai://cast/" + token.uuidString.lowercased() else { return nil }
+            if model.needsPairing { enteredWithoutPC = true }
+            CastLibraryBridge.showControls(token: token)
+            selectSpace(.entertainment)
+            return nil
+        }
         if host == "song", !url.path.isEmpty {
             guard !model.isDemo, let id = UUID(uuidString: String(url.path.dropFirst())),
                   url.absoluteString.lowercased() == "fadedai://song/" + id.uuidString.lowercased() else { return nil }
@@ -360,6 +368,7 @@ extension Home {
     func refreshAfterChat() {
         preferPhoneInChat = false
         searchChatQuery = ""
+        recentChatTurnID = nil
         newChatRequest = nil
         refreshDashboard()
         if privateStudioAfterChat {
@@ -425,7 +434,7 @@ extension Home {
                         }, pcTargetAddress: target?.server.address,
                         pcQueueTargetID: target?.queueTargetID,
                         pcConnectionError: model.error, reconnectPC: reconnectFromChat,
-                        initialSearch: searchChatQuery, openPrivateStudio: {
+                        initialSearch: searchChatQuery, initialTurnID: recentChatTurnID, openPrivateStudio: {
                             if embedded { openStudio(.chat) }
                             else {
                                 privateStudioAfterChat = true
@@ -442,7 +451,7 @@ extension Home {
                                 agentsAfterChat = true
                                 showChat = false
                             }
-                        }, onConsumeSearch: { searchChatQuery = "" },
+                        }, onConsumeSearch: { searchChatQuery = ""; recentChatTurnID = nil },
                         onConsumePhonePreference: { preferPhoneInChat = false },
                         onComposerFocusChange: onComposerFocusChange, openDestination: { destination in
                             showChat = false

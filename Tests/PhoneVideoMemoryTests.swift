@@ -2,6 +2,21 @@ import XCTest
 @testable import SweatCaster
 
 final class PhoneVideoMemoryTests: XCTestCase {
+    func testPhotoMotionCoversCanvasAndChangesFraming() {
+        for size in [CGSize(width: 720, height: 1280), CGSize(width: 1280, height: 720), CGSize(width: 512, height: 512)] {
+            let canvas = CGRect(origin: .zero, size: size)
+            for mode in StudioPhotoMotion.allCases {
+                let first = mode.rect(in: size, fraction: 0)
+                let last = mode.rect(in: size, fraction: 1)
+                XCTAssertNotEqual(first, last)
+                for index in 0...191 {
+                    let rect = mode.rect(in: size, fraction: CGFloat(index) / 191)
+                    XCTAssertTrue(rect.insetBy(dx: -0.001, dy: -0.001).contains(canvas))
+                }
+            }
+        }
+    }
+
     private func append(_ bytes: [UInt8], to check: inout PhoneVideoFrameCheck,
                         stride: Int = 8, time: TimeInterval? = nil) throws {
         let timestamp = time ?? Double(check.count) / 16

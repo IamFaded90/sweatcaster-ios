@@ -40,6 +40,24 @@ struct GamingClip: Codable, Identifiable, Sendable {
     /// Plan 11 (05B): seneste chat-plan fra GamingClipChat, autosavet på
     /// klippet, så den gendannes ved genåbning. Valgfri, nil-standard.
     var chatPlan: GamingEditPlan? = nil
+    struct ChatMusic: Codable, Equatable, Sendable {
+        let id: UUID
+        let ext: String
+        let title: String
+        let start: Double
+        let length: Double
+        let volume: Float
+        let fade: Double
+        let duration: Double
+        var fileName: String { "plan-music-" + id.uuidString + "." + ext }
+        var valid: Bool {
+            !ext.isEmpty && ext.count <= 12 && ext.allSatisfy { $0.isASCII && ($0.isLetter || $0.isNumber) }
+                && title.count <= 240 && start.isFinite && start >= 0 && duration.isFinite && duration > start
+                && length.isFinite && length > 0 && length <= duration - start + 0.1
+                && (0...1).contains(volume) && (0...5).contains(fade)
+        }
+    }
+    var chatMusic: ChatMusic? = nil
     /// Plan 11 (05B): ugemt editor-kladde (autosave fra VideoEditorKit via
     /// onEditingConfigurationChanged) + dens gemmetidspunkt. Ingen af dem
     /// er en renderet version; onSavedVideo/save(...) er fortsat den
@@ -86,8 +104,44 @@ actor GamingClipStorage {
     /// Plan 11 (05B): fast filnavn til kladdens stemmefil i klippets mappe.
     /// Fast navn, så kladden ikke behøver et ekstra felt til filnavnet.
     static let draftVoiceName = "voice-draft.m4a"
+    // Import the original Danish sidecar once. Saved edits (including
+    // deliberately removed subtitles) always win when the editor reopens.
+    nonisolated static func captionSettings(_ text: String, duration: Double) -> VideoEditingConfiguration? {
+        guard duration.isFinite, duration > 0, (1...32_000).contains(text.utf8.count) else { return nil }
+        func time(_ stamp: String) -> Double? {
+            let parts = stamp.split(whereSeparator: { $0 == ":" || $0 == "," })
+            guard parts.count == 4, let h = Int(parts[0]), let m = Int(parts[1]),
+                  let s = Int(parts[2]), let ms = Int(parts[3]), (0...23).contains(h),
+                  (0...59).contains(m), (0...59).contains(s), (0...999).contains(ms) else { return nil }
+            return Double(h * 3600 + m * 60 + s) + Double(ms) / 1000
+        }
+        var entries: [EditableTranscriptSegment] = []
+        let plain = text.replacingOccurrences(of: "\r\n", with: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
+        for block in plain.components(separatedBy: "\n\n") {
+            let lines = block.components(separatedBy: "\n")
+            guard lines.count >= 3, entries.count < 120 else { return nil }
+            let bounds = lines[1].components(separatedBy: " --> ")
+            let words = lines.dropFirst(2).joined(separator: " ").trimmingCharacters(in: .whitespaces)
+            guard bounds.count == 2, let start = time(bounds[0]), let stop = time(bounds[1]),
+                  start >= (entries.last?.timeMapping.sourceEndTime ?? 0), stop > start, start < duration,
+                  !words.isEmpty else { return nil }
+            let span = TranscriptTimeMapping(sourceStartTime: start, sourceEndTime: min(duration, stop))
+            entries.append(.init(id: UUID(), timeMapping: span, originalText: words, editedText: words))
+        }
+        guard !entries.isEmpty else { return nil }
+        var settings = VideoEditingConfiguration.initial
+        settings.transcript = .init(featureState: .loaded, document: .init(segments: entries))
+        settings.presentation.selectedTool = .transcript
+        return settings
+    }
+
     nonisolated func configuration(_ clip: GamingClip) -> VideoEditingConfiguration? {
-        guard var settings = clip.draftSettings ?? clip.settings else { return nil }
+        guard var settings = clip.draftSettings ?? clip.settings else {
+            guard let file = subtitleURL(clip),
+                  (try? LocalFileStore.checkedFileSize(file, maximumBytes: 32_000)) != nil,
+                  let srt = try? String(contentsOf: file, encoding: .utf8) else { return nil }
+            return Self.captionSettings(srt, duration: clip.duration)
+        }
         if clip.draftSettings != nil {
             // Plan 11 (05B): genåbning genoptager kladden. Kladdens stemme
             // blev kopieret ind i klippets mappe af saveDraft; peg på den,
@@ -194,6 +248,46 @@ actor GamingClipStorage {
             return clips
         } catch { try? FileManager.default.removeItem(at: directory); throw error }
     }
+    /// Stage both children before publishing either. The parent and its edits remain untouched.
+    func splitOriginal(_ parent: GamingClip, at position: Double) async throws -> [GamingClip] {
+        let asset = AVURLAsset(url: original(parent))
+        let end = try await asset.load(.duration)
+        guard position.isFinite, end.seconds.isFinite, position >= 0.1, end.seconds - position >= 0.1 else {
+            throw GamingClipError.invalidVideo
+        }
+        let cut = CMTime(seconds: position, preferredTimescale: max(600, end.timescale))
+        let ranges = [CMTimeRange(start: .zero, end: cut), CMTimeRange(start: cut, end: end)]
+        var children: [GamingClip] = []
+        var staged: [URL] = []
+        var committed = false
+        defer { if !committed { for url in staged { try? FileManager.default.removeItem(at: url) } } }
+        for (index, range) in ranges.enumerated() {
+            try Task.checkCancellation()
+            var child = GamingClip(id: UUID(), title: String(parent.title.prefix(80)) + " · Del " + String(index + 1),
+                                   original: "original.mp4", duration: range.duration.seconds, updated: Date(), parentID: parent.id)
+            let directory = folder(child)
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
+            staged.append(directory)
+            guard let exporter = AVAssetExportSession(asset: asset, presetName: AVAssetExportPresetHighestQuality) else {
+                throw GamingClipError.exportFailed
+            }
+            exporter.timeRange = range
+            let url = original(child)
+            try await exporter.export(to: url, as: .mp4)
+            try await AssistantMediaCheck.media(at: url, video: true, expectedDuration: range.duration.seconds)
+            child.duration = try await AVURLAsset(url: url).load(.duration).seconds
+            guard child.safe else { throw GamingClipError.invalidVideo }
+            children.append(child)
+        }
+        try Task.checkCancellation()
+        var clips = try load()
+        guard clips.contains(where: { $0.id == parent.id }) else { throw GamingClipError.sourceClipRemoved }
+        clips.insert(contentsOf: children, at: 0)
+        try persist(clips)
+        committed = true
+        return clips
+    }
+
     func save(_ result: SavedVideo, for id: UUID) async throws -> [GamingClip] {
         try await AssistantMediaCheck.media(at: result.url, video: true, expectedDuration: result.metadata.duration)
         var clips = try load()
@@ -263,17 +357,38 @@ actor GamingClipStorage {
     /// fordi videosporets varighed kan afvige få millisekunder fra den
     /// gemte metadata-varighed. Sætter bevidst ikke clip.updated, så
     /// autosave ikke omordner biblioteket, mens man redigerer.
-    func setChatPlan(_ plan: GamingEditPlan?, for id: UUID) throws -> [GamingClip] {
+    func setChatPlan(_ plan: GamingEditPlan?, for id: UUID,
+                     music: GamingClip.ChatMusic? = nil, source: URL? = nil) throws -> [GamingClip] {
         var clips = try load()
         guard let i = clips.firstIndex(where: { $0.id == id }) else { throw GamingClipError.invalidLibrary }
         var clip = clips[i]
         if let plan {
             guard (try? plan.segments(duration: max(clip.duration, plan.trimEnd))) != nil else { throw GamingClipError.invalidLibrary }
         }
+        let previous = clip.chatMusic
+        let directory = folder(clip)
+        var newFile: URL?
+        var committed = false
+        defer { if !committed, let newFile { try? FileManager.default.removeItem(at: newFile) } }
+        if let music {
+            guard music.valid, let source, source.isFileURL else { throw GamingClipError.invalidAudio }
+            let target = directory.appendingPathComponent(music.fileName)
+            if previous?.fileName != music.fileName || !FileManager.default.fileExists(atPath: target.path) {
+                guard try LocalFileStore.checkedFileSize(source, maximumBytes: 512_000_000) > 0 else { throw GamingClipError.invalidAudio }
+                try FileManager.default.copyItem(at: source, to: target)
+                newFile = target
+                try FileManager.default.setAttributes([.protectionKey: FileProtectionType.complete], ofItemAtPath: target.path)
+            }
+        }
+        clip.chatMusic = music
         clip.chatPlan = plan
         guard clip.safe else { throw GamingClipError.invalidLibrary }
         clips[i] = clip
         try persist(clips)
+        committed = true
+        if let previous, previous.valid, previous.fileName != music?.fileName {
+            try? FileManager.default.removeItem(at: directory.appendingPathComponent(previous.fileName))
+        }
         return clips
     }
     /// Plan 11 (05B): autosave af en ugemt editor-kladde. Skriver kun, når
@@ -407,8 +522,8 @@ actor GamingClipStorage {
     }
     /// Plan 11 (05B): autosave af chat-planen. Sætter bevidst ikke working
     /// og melder kun fejl, så autosave ikke forstyrrer chatten.
-    func setChatPlan(_ plan: GamingEditPlan?, for clip: GamingClip) async {
-        do { clips = try await GamingClipStorage.shared.setChatPlan(plan, for: clip.id) }
+    func setChatPlan(_ plan: GamingEditPlan?, for clip: GamingClip, music: GamingClip.ChatMusic?, source: URL?) async {
+        do { clips = try await GamingClipStorage.shared.setChatPlan(plan, for: clip.id, music: music, source: source) }
         catch { notice = "Chat-planen kunne ikke autosaves: " + error.localizedDescription }
     }
     /// Plan 11 (05B): autosave af editor-kladden. Fejl meldes ikke som

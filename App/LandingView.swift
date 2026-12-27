@@ -1,3 +1,4 @@
+import CastBrowserFeature
 // Viser FadedAI-universet før parring og leder videre til lokal brug eller QR-login.
 
 import SwiftUI
@@ -174,7 +175,7 @@ struct FadedLandingView: View {
                 .fixedSize(horizontal: false, vertical: true)
             NotebookHills().frame(height: 126)
             links {
-                if let openChatLocally { notebookLink("Chat", icon: "bubble.left", action: openChatLocally) }
+                if let openChatLocally { notebookLink("Chat", icon: FadedActionSymbol.chat, action: openChatLocally) }
                 if let openCodeLocally { notebookLink("Kode", icon: "chevron.left.forwardslash.chevron.right", action: openCodeLocally) }
                 notebookLink("Par PC", icon: "qrcode", action: openQRLogin)
             }

@@ -2,6 +2,65 @@ import XCTest
 @testable import SweatCaster
 
 final class AssistantToolLoopTests: XCTestCase {
+    func testProseCannotHideTheAppsRefusal() async throws {
+        let refusal = AssistantToolLoop.refusalPrefix + "Adgang mangler."
+        let result = try await AssistantToolLoop.run(first: "start",
+            parse: { $0 == "start" ? ["read"] : nil }, resolve: { _ in refusal },
+            followUp: { _, _ in "Du kan indsætte teksten her." }, display: { $0 })
+        XCTAssertTrue(result.hasPrefix(refusal))
+        XCTAssertTrue(result.contains("indsætte"))
+    }
+
+    func testReadFailureRejectsStaleBatchAndAllowsOneDifferentLocalRead() async throws {
+        typealias Request = AgentLocalTool.Request
+        let file = Request(tool: "workspace_read", input: "missing")
+        let list = Request(tool: "workspace_list", input: "plan")
+        let write = Request(tool: "save_note", input: "stale")
+        var calls: [Request] = []
+        var finals: [Bool] = []
+        let result = try await AssistantToolLoop.run(first: "start", parse: { text in
+            text == "start" ? [file, write] : [list, write]
+        }, resolve: { call in
+            calls.append(call)
+            if call == file { throw URLError(.timedOut) }
+            return "Plan.txt"
+        }, followUp: { results, final in
+            XCTAssertTrue(results.first?.contains("mislykkedes") == true)
+            finals.append(final)
+            return "next"
+        }, display: { $0 })
+        XCTAssertEqual(calls, [file, list])
+        XCTAssertEqual(finals, [false, true])
+        XCTAssertTrue(result.contains("Plan.txt"))
+    }
+
+    func testReadFailureCannotRetryWithDifferentInputOrEscalate() async throws {
+        for tool in ["workspace_read", "workspace_read_many", "web_search", "save_note", "run_javascript"] {
+            var count = 0
+            _ = try await AssistantToolLoop.run(first: "start", parse: { text in
+                [AgentLocalTool.Request(tool: text == "start" ? "workspace_read" : tool, input: text)]
+            }, resolve: { _ in
+                count += 1
+                throw URLError(.timedOut)
+            }, followUp: { _, _ in "different" }, display: { $0 })
+            XCTAssertEqual(count, 1, tool)
+        }
+    }
+
+    func testRefusalStopsBatchAndRequestsOnlyAnExplanation() async throws {
+        var calls = 0
+        let refusal = AssistantToolLoop.refusalPrefix + "Adgang mangler."
+        let result = try await AssistantToolLoop.run(first: "start", parse: { _ in ["read", "write"] },
+            resolve: { _ in calls += 1; return refusal },
+            followUp: { results, final in
+                XCTAssertEqual(results, [refusal])
+                XCTAssertTrue(final)
+                return "write"
+            }, display: { $0 })
+        XCTAssertEqual(calls, 1)
+        XCTAssertEqual(result, refusal)
+    }
+
     func testACompletedWriteIsNotRepeatedWhenTheModelRequestsItAgain() async throws {
         var writes = 0
         let result = try await AssistantToolLoop.run(first: "save", parse: { $0 == "save" ? ["save"] : nil }, resolve: { _ in

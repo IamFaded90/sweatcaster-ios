@@ -528,7 +528,7 @@ import UserNotifications
                         return try await Self.infer(model: reviewer, cloud: nil, prompt: prompt, instructions: instructions,
                                                     objectReply: true)
                     }
-                    if instructions == AgentWorkPlan.rules || instructions == AgentResultReview.rules || instructions == AgentDelivery.secondOpinion || instructions == AgentDelivery.extractOne || instructions == AgentMessageDraft.rules || instructions == CardSaleEvidence.observationRules || instructions == CardSaleEvidence.coverageRules || instructions == AgentCostEvidence.scopeRules {
+                    if AgentWorkPlan.isGoalSelection(instructions) || instructions == AgentToolDiscovery.domainRules || instructions == AgentWorkPlan.rules || instructions == AgentResultReview.rules || instructions == AgentDelivery.secondOpinion || instructions == AgentDelivery.extractOne || instructions == AgentMessageDraft.rules || instructions == CardSaleEvidence.observationRules || instructions == CardSaleEvidence.coverageRules || instructions == AgentCostEvidence.scopeRules {
                         return try await Self.infer(model: task.model, cloud: cloud, prompt: prompt, instructions: instructions,
                                                     objectReply: true)
                     }
@@ -596,10 +596,12 @@ import UserNotifications
                         return try await generate(partner, prompt, rules)
                     }
                 }
+                let workspaceReads = AgentWorkspace.ReadSession(AgentWorkspace(botID: task.owner))
                 return try await loop.run(id, tools: catalog, model: infer, execute: { call, record in
                     try await PhoneAgentMCP.call(call, task: record, specs: catalog) { call, record in
                         guard AgentReadService(tool: call.tool) == .gmail else {
-                            return try await PhoneAgentTools.execute(call, task: record, store: store)
+                            return try await PhoneAgentTools.execute(call, task: record, store: store,
+                                                                     workspaceReads: workspaceReads)
                         }
                         // The MCP transport has its own execution context. Recheck
                         // consent after asynchronous schema discovery, at each read.
@@ -618,7 +620,7 @@ import UserNotifications
                 }, limit: Self.turnLimit(task), useMemory: !optionalRead && task.cloudProvider == nil && !isolatedReview && recipe == nil && PhoneAgentToolAccess.allowed("memory_search", owner: task.owner),
                     requiredReads: requiredReads,
                     planning: !optionalRead && !isolatedReview && task.cloudProvider == nil,
-                    compactProfile: compactProfile, allowOptionalRead: optionalRead,
+                    compactProfile: compactProfile, useDomainIndex: compactProfile && recipe == nil, allowOptionalRead: optionalRead,
                     semantic: related, semanticTools: readScores, recoveryModel: recovery,
                     steeringPending: { [weak self] in self?.pendingSteering[id] != nil })
             } catch {

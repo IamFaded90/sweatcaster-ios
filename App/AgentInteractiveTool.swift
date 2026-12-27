@@ -25,6 +25,7 @@ enum AgentInteractiveTool: Identifiable {
     case taskJourney
     case creative(CreativeProject?)
     case personalSearch(String)
+    case arcade(String)
     case images(String, Data?)
     case workspace(AgentWorkspace.Kind?, String)
     case window(String)
@@ -63,6 +64,7 @@ enum AgentInteractiveTool: Identifiable {
         case .taskJourney: return "agent-task-journey"
         case .creative: return "creative-project"
         case .personalSearch: return "personal-hub-search"
+        case .arcade: return "arcade"
         case .images: return "images"
         case .workspace: return "workspace"
         case .window: return "window"

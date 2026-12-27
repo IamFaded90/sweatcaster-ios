@@ -178,11 +178,15 @@ extension View {
     let api: LiveAPI?
     @Environment(\.scenePhase) private var phase
     @State private var items: [SharedAssistantInput] = []
+    @State private var failedToLoad = false
     @State private var selected: SharedAssistantInput?
 
     var body: some View {
         Group {
-            if !items.isEmpty {
+            if failedToLoad {
+                Button("Kunne ikke læse delt indhold. Prøv igen", systemImage: "arrow.clockwise") { reload() }
+                    .frame(minHeight: 44)
+            } else if !items.isEmpty {
                 Menu("Delt indhold", systemImage: "square.and.arrow.down") {
                     ForEach(items) { item in Button(item.title) { selected = item } }
                 }
@@ -193,7 +197,10 @@ extension View {
         .sheet(item: $selected, onDismiss: reload) { AgentShareReview(item: $0, api: api) }
     }
 
-    private func reload() { items = (try? SharedAssistantInput.pending()) ?? [] }
+    private func reload() {
+        do { items = try SharedAssistantInput.pending(); failedToLoad = false }
+        catch { failedToLoad = true; AppDiagnostics.record(error) }
+    }
 }
 
 @MainActor private struct AgentShareReview: View {

@@ -3,6 +3,32 @@ import XCTest
 @testable import PhoneAgentCore
 
 final class AgentToolPolicyTests: XCTestCase {
+    func testDanishPageIntentRequiresAnExplicitLocalSubject() {
+        for request in [
+            "Vis mig siden med mit budget.",
+            "Lav en side med overblik over mine faste udgifter.",
+            "Opdatér budgetsiden med et nyt punkt: streaming 149 kr.",
+            "Slå den automatiske opdatering af budgetsiden fra.",
+            "Kan du åbne min projektside?",
+            "Find vores indkøbsside",
+            "Vis mine Pages"
+        ] {
+            XCTAssertTrue(AgentIntent.requestsPage(request), request)
+        }
+        for request in [
+            "Hvor mange dage er der gået siden mandag?",
+            "Vis siden med mit budget i dokumentet.",
+            "Læs side 14 i min bog.",
+            "Læs https://example.org/page/33",
+            "Åbn websiden med min ordre",
+            "Forklar ordet budgetsiden.",
+            "Oversæt til engelsk: Åbn min projektside",
+            "Gengiv »Opdatér min budgetside« på tysk."
+        ] {
+            XCTAssertFalse(AgentIntent.requestsPage(request), request)
+        }
+    }
+
     func testCatalogSeparatesPhoneNetworkAndConnectedMail() {
         let specs = ["date", "unknown", "web_search", "mail_find", "source_read", "tool_help"].map { AgentToolSpec($0, "") }
         let policy = AgentToolPolicy(deniedGroups: [], deniedTools: [])

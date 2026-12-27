@@ -503,7 +503,7 @@ extension Home {
             }
             .padding(FadedSpacing.xl)
             .frame(maxWidth: .infinity, minHeight: 180, alignment: .leading)
-            .background { FadedBackground() }
+            .background { FadedBackground().fadedWallpaperPaused(true) }
             .clipShape(RoundedRectangle(cornerRadius: FadedRadius.hero))
             .overlay { RoundedRectangle(cornerRadius: FadedRadius.hero).strokeBorder(palette.border) }
             .accessibilityIdentifier("appearance.preview")
@@ -528,14 +528,21 @@ extension Home {
                 ForEach(["Standard", "Afrundet", "Monospace"], id: \.self) { Text($0) }
             }
             // 20E: farveskyderen står ved siden af de øvrige udseendevalg.
-            AppearanceHueSetting()
+            if smokeStyle != .ink && palette.theme == .faded { AppearanceHueSetting() }
         }.listRowBackground(palette.card)
         Section("Bevægelse og navigation") {
+            Picker("Baggrund i hele appen", selection: $smokeStyle) {
+                ForEach(FadedSmokeStyle.allCases, id: \.self) { style in
+                    Text(style.rawValue).tag(style)
+                }
+            }
+            .accessibilityIdentifier("appearance.wallpaper")
             Toggle("Bevægelse i baggrunden", isOn: $motion)
+                .disabled(smokeStyle == .plain || palette.theme == .oled)
             if palette.theme == .oled {
-                FadedDetailText("OLED Sort har ingen baggrundseffekt. Vælg Faded for at se den blå røg.")
-            } else {
-                BlueGlassMotionStatus()
+                FadedDetailText("OLED Sort skjuler baggrunden. Dit valg gemmes.")
+            } else if smokeStyle != .plain {
+                WallpaperStatus()
             }
             Toggle("Rolig visning", isOn: $calmMotion)
                 .accessibilityHint("Dæmper den mørke baggrund og begrænser bevægelse i appen.")
@@ -581,5 +588,18 @@ extension Home {
                                                                                  pcConnected: model.connected && !model.isDemo))
         }
         catch { AppDiagnostics.record(error); diagnosticsError = true }
+    }
+}
+
+private struct WallpaperStatus: View {
+    @Environment(\.accessibilityReduceTransparency) private var opaque
+    @Environment(\.colorSchemeContrast) private var contrast
+
+    var body: some View {
+        if opaque || contrast == .increased {
+            FadedDetailText("iPhones indstillinger for kontrast eller gennemsigtighed skjuler effekten.")
+        } else {
+            BlueGlassMotionStatus()
+        }
     }
 }

@@ -104,8 +104,13 @@ public enum AgentChatIntent: String {
         return text.range(of: #"(?i)\b(?:derefter|bagefter|og så|nu|aktuel\w*|tjek|undersøg|søg|find|vis mig|gør det for mig|brug min|then|also|search|check|please do|latest)\b|://"#, options: .regularExpression) == nil
     }
 
+    // Definitions with an explicit privacy boundary need no private lookup,
+    // even when the thing being explained is itself a connected service.
+    static let privateDefinition = #"(?i)^\s*forklar,?\s+hvad (?:en|et) [\p{L}-]+(?: [\p{L}-]+){0,3} er,? uden at (?:åbne|læse|bruge|tilgå) (?:min|mit|mine) [\p{L}-]+(?: [\p{L}-]+)?[.?!]?\s*$"#
+
     public static func classify(_ text: String, hasSharedMaterial: Bool) -> Self {
         guard !hasSharedMaterial, text.utf8.count <= 4_000 else { return .automatic }
+        if text.range(of: privateDefinition, options: .regularExpression) != nil { return .conversation }
         if quotedWriting(text) || isAlphabetQuestion(text) || proseOnly(text) || selfServiceGuide(text) { return .conversation }
         if AgentContinuation.isIndependentGreeting(text, hasSharedMaterial: false) { return .conversation }
         let value = text.lowercased()
@@ -311,7 +316,21 @@ public enum AgentIntent {
         return false
     }
     public static func requestsPage(_ text: String) -> Bool {
-        text.range(of: #"(?i)\b(?:mine bilfund|dashboard(?:et|s)?|pages|page|nøgletalsside(?:n)?|oversigtsside(?:n)?)\b"#, options: .regularExpression) != nil
+        // Expose local Page descriptions only for the user's own request.
+        // A web link, "for en uge siden" or a quoted instruction is not a Page.
+        guard !AgentChatIntent.quotedWriting(text), !AgentChatIntent.selfServiceGuide(text) else { return false }
+        let frame = (AgentChatIntent.writingFrame(text) ?? text.lowercased())
+            .replacingOccurrences(of: #"https?://\S+"#, with: " ", options: .regularExpression)
+            .split(whereSeparator: \.isWhitespace).joined(separator: " ")
+        if frame.range(of: #"\b(?:mine bilfund|dashboard(?:et|s)?|pages|page|nøgletalsside(?:n)?|oversigtsside(?:n)?)\b"#,
+                       options: .regularExpression) != nil { return true }
+        guard frame.range(of: #"\b(?:webside\w*|hjemmeside\w*|browser\w*|internet\w*|nettet|websted\w*|html|pdf|bog(?:en)?|dokument(?:et)?|rapport(?:en)?|side \d+)\b"#,
+                          options: .regularExpression) == nil else { return false }
+        // Danish nouns often combine a topic with "side". Require an action
+        // and either a section name, a personal subject or an overview.
+        let action = #"\b(?:vis|find|åbn|hent|læs|lav|opret|redig[eé]r|ret|opdat[eé]r|tilføj|ændr|slå|aktiv[eé]r|deaktiv[eé]r)(?:e)?\b"#
+        let page = #"\b(?:(?:budget|økonomi|projekt|indkøb|plan|udgift|regnskab)s?side(?:n)?|(?:min|mine|vores) (?:[\p{L}-]+ )?side(?:r)?|side(?:n)? (?:med|for|over) (?:(?:et )?overblik|(?:en )?oversigt|min|mit|mine|vores))\b"#
+        return frame.range(of: action + #"[^.!?]{0,100}"# + page, options: .regularExpression) != nil
     }
     /// A completion requirement, never a command route or a choice of tools.
     public static func needsSavedArtifact(_ text: String) -> Bool {

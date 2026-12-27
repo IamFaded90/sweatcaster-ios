@@ -800,7 +800,15 @@ struct Preview: View {
         guard inspectionTitle == nil, !media.demo else { return }
         player?.pause()
         do {
-            if let savedFolder { try LocalFileStore(root: savedFolder).delete(media.url) }
+            if savedFolder?.standardizedFileURL == LumiVideoLibrary.folder.standardizedFileURL {
+                try LumiVideoLibrary.remove(media.url)
+                SavedVideoFavorites.remove(media.url)
+            } else if let savedFolder {
+                try LocalFileStore(root: savedFolder).delete(media.url)
+                if savedFolder.standardizedFileURL.path == PhoneVideoStudio.publicOutput.standardizedFileURL.path {
+                    PhoneVideoStudio.forgetRecipe(media.url)
+                }
+            }
             else { try media.discardTemporaryCopy() }
             onDelete?()
             dismiss()

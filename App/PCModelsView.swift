@@ -367,7 +367,6 @@ struct ChatModelSelectionButton: View {
     private enum Setup { case phone, pc, cloud }
 
     @Environment(\.fadedPalette) private var palette
-    @Environment(\.dynamicTypeSize) private var typeSize
     @Binding var showing: Bool
     @Binding var effort: ChatEffort
     @State private var query = ""
@@ -427,7 +426,7 @@ struct ChatModelSelectionButton: View {
         .buttonStyle(.plain)
         .disabled(blocked)
         .accessibilityLabel("Model og svarniveau")
-        .accessibilityValue(heading + " · " + modelName + " · Svarniveau " + effort.title)
+        .accessibilityValue(heading + " · " + modelName + " · Svarniveau " + ChatResponseDepthButton.choiceTitle(effort))
         .accessibilityHint("Åbn for at se eller ændre valget til næste besked.")
         .onChange(of: showing) { if showing { query = "" } }
         .sheet(isPresented: $showing, onDismiss: finishSetup) { selectionSheet }
@@ -505,12 +504,11 @@ struct ChatModelSelectionButton: View {
             }
             .lineLimit(nil)
             VStack(alignment: .leading, spacing: FadedSpacing.s) {
-                if typeSize.isAccessibilitySize {
-                    effortPicker.pickerStyle(.menu)
-                } else {
-                    Text("Svarniveau").font(.subheadline.weight(.semibold))
-                    effortPicker.pickerStyle(.segmented)
-                }
+                Text("Svarniveau").font(.subheadline.weight(.semibold))
+                // Samme dybdeknap som i composeren og værktøjspanelet: ét
+                // navnesæt (Øko/Auto/Dyb), samme ChatEffort-binding, og en
+                // gemt værdi uden for de tre vises ærligt med sit eget navn.
+                ChatResponseDepthButton(effort: $effort).disabled(blocked)
                 FadedDetailText(effort.hint)
             }
             .lineLimit(nil)
@@ -519,14 +517,6 @@ struct ChatModelSelectionButton: View {
         } footer: {
             Text("Svarniveauet ændrer ikke dine tilladelser til værktøjer.").foregroundStyle(palette.secondary)
         }.listRowBackground(palette.card)
-    }
-
-    private var effortPicker: some View {
-        Picker("Svarniveau", selection: $effort) {
-            ForEach(ChatEffort.allCases, id: \.self) { mode in
-                Text(mode.title).tag(mode)
-            }
-        }.disabled(blocked)
     }
 
     private func optionRow(_ row: ChatModelOption) -> some View {

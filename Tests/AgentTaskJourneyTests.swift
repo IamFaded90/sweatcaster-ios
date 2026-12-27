@@ -84,6 +84,9 @@ extension AgentTaskJourneyTests {
 
         let isolated = AssistantToolRuntime(original: "Opsummér, men gem ikke noget.",
             context: nil, botID: id, api: nil, automaticWorkspaceReads: true, workspaceRoot: root)
+        let unlisted = try await isolated.execute(call(.readFile, a.id.uuidString))
+        XCTAssertTrue(unlisted?.hasPrefix(AssistantToolLoop.refusalPrefix) == true)
+        XCTAssertFalse(unlisted?.contains(a.text) == true)
         let rejected = try await isolated.execute(call(.readFiles, [a.id.uuidString, outsider.id.uuidString]))
         let blocked = try await isolated.execute(call(.saveNote, "Må ikke gemmes"))
         XCTAssertTrue(rejected?.contains("Ingen kilder læst") == true)

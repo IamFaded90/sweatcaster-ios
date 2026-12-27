@@ -85,6 +85,11 @@ import UIKit
     @State var videoFile: URL?
     @State var videoResultID: UUID?
     @State var videoChain: [LumiVideoClip] = []
+    @State var savedStoryboard: [LumiVideoClip] = []
+    @State var pcStoryboard: [LumiStoryRecord] = []
+    @State var pcStoryTarget: String?
+    @State var pcStoryDeletion: LumiStoryRecord?
+    @State var storyboardPreview: LumiVideoClip?
     @State var continueDraft = ""
     @State var confirmVideoRemoval = false
     @State var scratchID = UUID()
@@ -98,7 +103,7 @@ import UIKit
         self.api = api
         self.videoOnly = videoOnly
         self.onVideoActivity = onVideoActivity
-        _mode = State(initialValue: videoOnly ? 2 : 0)
+        _mode = State(initialValue: videoOnly || !initialVideoPrompt.isEmpty ? 2 : 0)
         _videoDraft = State(initialValue: initialVideoPrompt)
         _videoInputToPrepare = State(initialValue: initialVideoReference)
     }
@@ -257,6 +262,17 @@ import UIKit
         let voiceRefreshID: String = "\(api?.queueTargetID ?? ""):\(phase == .active)"
         let imageRefreshID: String = "\(api?.queueTargetID ?? ""):\(pcImageRefresh)"
         return presentedContent
+            .sheet(item: $storyboardPreview) { clip in
+                NavigationStack {
+                    VideoPlayer(player: AVPlayer(url: clip.file))
+                        .navigationTitle("Klip")
+                        .toolbar {
+                            ToolbarItem(placement: .cancellationAction) {
+                                Button("Luk") { storyboardPreview = nil }
+                            }
+                        }
+                }
+            }
             .task(id: voiceRefreshID) {
                 if !videoOnly && phase == .active {
                     let voices = try? await api?.agentPCVoices(for: VillageBot.lumiID)
@@ -361,6 +377,20 @@ import UIKit
                 }
             } else {
                 videoEngineControls
+                    .onAppear { if !videoOnly { savedStoryboard = LumiVideoLibrary.clips() } }
+                VideoPromptTranslator(text: $videoDraft).disabled(busy)
+                if !videoOnly {
+                    if api != nil { pcStoryControls }
+                    if !videoChain.isEmpty {
+                        Button("Gem storyboard på iPhone", systemImage: "square.and.arrow.down") {
+                            saveStoryboard()
+                        }.disabled(busy || videoChain.allSatisfy { clip in savedStoryboard.contains { $0.id == clip.id } })
+                        FadedDetailText("Gemmer klip og beskrivelser i Videostudiet. Slet gemte kopier i biblioteket.")
+                    }
+                    if !savedStoryboard.isEmpty {
+                        storyboardStrip(savedStoryboard, saved: true)
+                    }
+                }
                 if !videoOnly, let api, videoReference == nil, videoInputToPrepare == nil,
                    !loadingVideoReference, pendingVideoJobID.isEmpty {
                     // The private iPhone editor shares videoDraft. Start this separate PC editor empty.
@@ -392,12 +422,12 @@ import UIKit
                         Label("Del video", systemImage: "square.and.arrow.up")
                             .frame(minHeight: 44)
                     }
-                    Button("Slet kopi på iPhone", systemImage: "trash", role: .destructive) { deletePreview(isVideo: true) }
+                    Button("Slet midlertidig kopi", systemImage: "trash", role: .destructive) { deletePreview(isVideo: true) }
                         .frame(minHeight: 44)
                         .disabled(busy)
                 }
                 if videoChain.count >= 2 {
-                    videoChainStrip
+                    storyboardStrip(videoChain, saved: false)
                 }
                 if videoResultID != nil {
                     Button("Slet video fra PC og iPhone", systemImage: "trash", role: .destructive) {
@@ -408,10 +438,10 @@ import UIKit
                     .confirmationDialog("Slet videoen?", isPresented: $confirmVideoRemoval) {
                         Button("Slet video", role: .destructive, action: deleteVideoResult)
                     } message: {
-                        Text("Det genererede resultat slettes. Kopier, du selv har eksporteret, bliver liggende.")
+                        Text("Det genererede resultat slettes. Kopier i biblioteket og eksporterede filer bliver liggende.")
                     }
                 }
-                if videoOnly, videoResultID != nil {
+                if videoResultID != nil {
                     videoContinueSection
                 }
             }
@@ -438,20 +468,21 @@ import UIKit
         }
     }
 
-    /// The session's clip chain in order. Thumbnails are generated live from
-    /// the local files; the chain is not saved anywhere and disappears when
-    /// the studio closes.
-    private var videoChainStrip: some View {
+    private func storyboardStrip(_ clips: [LumiVideoClip], saved: Bool) -> some View {
         VStack(alignment: .leading, spacing: 8) {
-            Label("Denne session", systemImage: "film.stack")
+            Label(saved ? "Mit storyboard" : "Denne session", systemImage: "film.stack")
                 .font(.headline).accessibilityAddTraits(.isHeader)
-            FadedDetailText("Sessionens klip i rækkefølge. Listen gemmes ikke og forsvinder, når du lukker.")
+            FadedDetailText(saved ? "Tryk for at se et gemt klip." : "Midlertidige klip slettes ved lukning.")
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(alignment: .top, spacing: 10) {
-                    ForEach(Array(videoChain.enumerated()), id: \.element.id) { index, clip in
-                        let isLatest = index == videoChain.count - 1
+                    ForEach(Array(clips.enumerated()), id: \.element.id) { index, clip in
+                        let isLatest = index == clips.count - 1
                         VStack(alignment: .leading, spacing: 4) {
-                            LumiVideoClipThumbnail(file: clip.file)
+                            Button {
+                                videoPlayer?.pause()
+                                storyboardPreview = clip
+                            } label: {
+                                LumiVideoClipThumbnail(file: clip.file)
                                 .frame(width: 112, height: 84)
                                 .clipShape(.rect(cornerRadius: 10))
                                 .overlay {
@@ -459,6 +490,9 @@ import UIKit
                                         .strokeBorder(isLatest ? palette.cyan : palette.border,
                                                       lineWidth: isLatest ? 2 : 1)
                                 }
+                            }
+                            .buttonStyle(MusePress())
+                            .accessibilityLabel("Afspil klip \(index + 1)")
                             Text(clip.prompt.isEmpty ? "Video" : clip.prompt)
                                 .font(.caption).lineLimit(2)
                                 .frame(width: 112, alignment: .leading)
@@ -479,7 +513,8 @@ import UIKit
             VStack(alignment: .leading, spacing: 10) {
                 Label("Forlæng videoen", systemImage: "arrow.right.circle")
                     .font(.headline).accessibilityAddTraits(.isHeader)
-                FadedDetailText("Forlængelse er kun mulig i kort tid efter færdiggørelsen – PC’en beholder klippet i få minutter.")
+                FadedDetailText(videoOnly ? "Din private video kan forlænges i op til fem minutter." : "Fortsæt fra sidste billede, mens klippet er på PC’en.")
+                VideoPromptTranslator(text: $continueDraft).disabled(busy)
                 TextField("Beskriv fortsættelsen", text: $continueDraft, axis: .vertical)
                     .lineLimit(1...4)
                     .textFieldStyle(.roundedBorder)

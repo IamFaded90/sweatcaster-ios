@@ -19,9 +19,7 @@ private struct RenderingWidget: Widget {
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding().foregroundStyle(.white).tint(.cyan)
             .background {
-                LinearGradient(colors: [Color(red: 0.06, green: 0.11, blue: 0.22),
-                                        Color(red: 0.19, green: 0.10, blue: 0.32)],
-                               startPoint: .topLeading, endPoint: .bottomTrailing)
+                FadedVideoSurface.screenGradient
             }
             .widgetURL(link(context))
         } dynamicIsland: { context in
@@ -48,7 +46,10 @@ private struct RenderingWidget: Widget {
                 compactStatus(context).font(.caption.bold())
                     .foregroundStyle(context.isStale ? Color.secondary : Color.cyan).tint(.cyan)
             } minimal: {
-                if context.isStale {
+                if context.state.surface == .song, context.state.songJobID != nil {
+                    portrait(context, size: 19)
+                        .accessibilityLabel(context.isStale ? "Afventer opdatering" : context.state.phase)
+                } else if context.isStale {
                     portrait(context, size: 19)
                 } else if context.state.surface == .assistant, let count = context.state.approvalsPending, count > 0 {
                     Image(systemName: "hand.raised.fill").foregroundStyle(.cyan)
@@ -102,6 +103,9 @@ private struct RenderingWidget: Widget {
         if context.state.surface == .song, let id = context.state.songJobID {
             return URL(string: "fadedai://song/" + id.uuidString)
         }
+        if context.state.surface == .cast, let raw = context.state.castToken, let token = UUID(uuidString: raw) {
+            return URL(string: "fadedai://cast/" + token.uuidString)
+        }
         if let local = context.state.surface { return URL(string: "fadedai://" + local.destination) }
         return URL(string: context.attributes.kind == .code ? "fadedai://code" : "fadedai://video")
     }
@@ -121,7 +125,14 @@ private struct RenderingWidget: Widget {
         if let detail = context.state.detail, !context.isStale {
             Text(detail).font(.caption.monospacedDigit()).foregroundStyle(.secondary).lineLimit(1)
         }
-        if !context.isStale { progress(context) }
+        if context.state.surface == .song, context.state.songJobID != nil {
+            if context.isStale {
+                Text("Afventer opdatering").font(.subheadline.weight(.medium))
+                Text("Senest bekræftet · " + context.state.phase).font(.caption)
+            }
+        } else if !context.isStale {
+            progress(context)
+        }
         if context.state.surface == .cast, !context.isStale, let token = context.state.castToken,
            let playing = context.state.playing {
             HStack {
@@ -164,6 +175,8 @@ private struct RenderingWidget: Widget {
         let state = context.state
         if context.isStale {
             Image(systemName: "clock").accessibilityLabel("Afventer opdatering")
+        } else if state.surface == .song, state.songJobID != nil {
+            progressLabel(context)
         } else if state.surface == .assistant && (state.approvalsPending ?? 0) > 0 {
             progressLabel(context)
         } else if state.surface == .assistant && state.isRunning == true && state.progressIsKnown != true {
@@ -193,15 +206,17 @@ private struct RenderingWidget: Widget {
     }
 
     @ViewBuilder private func progressLabel(_ context: ActivityViewContext<RenderActivityAttributes>) -> some View {
-        if context.isStale {
+        if context.state.surface == .song, context.state.songJobID != nil {
+            if context.isStale {
+                Image(systemName: "clock").accessibilityLabel("Afventer opdatering")
+            } else if context.state.isRunning == false, context.state.progressIsKnown == true,
+                      measuredProgress(context) == 1 {
+                Image(systemName: "checkmark.circle.fill").accessibilityLabel("Sangen er klar")
+            } else {
+                Image(systemName: "music.note").accessibilityLabel(context.state.phase)
+            }
+        } else if context.isStale {
             Text("…").accessibilityLabel("Afventer opdatering")
-        } else if context.state.surface == .song, context.state.songJobID != nil,
-                  context.state.isRunning == false, measuredProgress(context) == 1 {
-            Image(systemName: "checkmark.circle.fill").foregroundStyle(.cyan)
-                .accessibilityLabel("Sangen er klar")
-        } else if context.state.surface == .song, context.state.songJobID != nil,
-                  context.state.isRunning == true, context.state.progressIsKnown == false {
-            ProgressView().controlSize(.small).accessibilityLabel(context.state.phase)
         } else if context.state.surface == .assistant, let count = context.state.approvalsPending, count > 0 {
             HStack(spacing: 3) {
                 Image(systemName: "hand.raised.fill")

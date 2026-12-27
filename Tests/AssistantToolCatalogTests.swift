@@ -1,7 +1,66 @@
 import XCTest
 @testable import SweatCaster
+#if canImport(PhoneAgentCore)
+import PhoneAgentCore
+#endif
 
 final class AssistantToolCatalogTests: XCTestCase {
+    func testDescriptionsDoNotGrantActions() {
+        let query = "Hvilke værktøjer kan du bruge til min musik?"
+        XCTAssertEqual(AssistantToolCatalog.discover(query, kind: .song, workspace: true,
+            actions: [.song], web: true, automaticWorkspaceReads: true), [.findTools])
+        XCTAssertTrue(AssistantToolCatalog.descriptions(matching: query, kind: .song, workspace: true,
+            actions: [.song], web: true, automaticWorkspaceReads: true).contains(.song))
+        let suggestions: [AssistantToolCatalog.ID] = [.readFile, .saveNote, .script, .startSong, .song, .watchCreate]
+        XCTAssertTrue(AssistantToolCatalog.suggestedAccess(suggestions, original: query, offered: [.findTools]).isEmpty)
+        XCTAssertEqual(AssistantToolCatalog.suggestedAccess(suggestions, original: "Læs filen", offered: [.findTools]), [.readFile])
+        XCTAssertEqual(AssistantToolCatalog.suggestedAccess(suggestions, original: "Gem en note", offered: [.saveNote]), [.readFile, .saveNote])
+    }
+
+    func testCoreAndChatUseOneContractPerBuiltInTool() {
+        let phone = AgentToolCatalog.phone
+        let chat = AgentToolCatalog.chat
+        let all = AgentToolCatalog.all
+        let phoneNames = Set(phone.map(\.name))
+        let chatNames = Set(chat.map(\.name))
+        XCTAssertEqual(phone.count, phoneNames.count)
+        XCTAssertEqual(chat.count, chatNames.count)
+        XCTAssertEqual(Set(all.map(\.name)), phoneNames.union(chatNames))
+        XCTAssertEqual(all.count, phoneNames.union(chatNames).count)
+        XCTAssertEqual(phoneNames.intersection(chatNames), ["web_search", "workspace_read", "workspace_list", "run_javascript"])
+        XCTAssertTrue(Set(AgentToolCatalog.pages.map(\.name)).isSubset(of: phoneNames))
+        for id in AssistantToolCatalog.ID.allCases {
+            XCTAssertEqual(id.rawValue, id.spec.name)
+            let definition = all.first { $0.name == id.rawValue }
+            XCTAssertEqual(definition?.summary, id.spec.summary)
+            XCTAssertEqual(definition?.approval, id.spec.approval)
+            XCTAssertEqual(definition?.changesData, id.spec.changesData)
+            XCTAssertEqual(definition?.inputSources, id.spec.inputSources)
+            if id.isHandoff { XCTAssertFalse(id.spec.replaySafe) }
+        }
+        XCTAssertNil(AssistantToolCatalog.ID(rawValue: "calendar_create"))
+        XCTAssertFalse(phoneNames.contains("create_song"))
+    }
+
+    func testSingleFileRuntimeNeverAdvertisesCommaSeparatedReads() {
+        let instructions = AssistantToolCatalog.instructions([.listFiles, .readFile])
+        XCTAssertFalse(instructions.contains("adskilt af komma"))
+        XCTAssertFalse(instructions.contains("workspace_read_many"))
+        XCTAssertTrue(AssistantToolCatalog.instructions([.listFiles, .readFile, .readFiles])
+            .contains("workspace_read_many"))
+    }
+
+    func testArcadeNeedsAnExplicitCommand() {
+        XCTAssertEqual(AssistantToolCatalog.arcadeCommand("Vis mine SNES-favoritter!"), "snes")
+        XCTAssertEqual(AssistantToolCatalog.arcadeCommand("Start mit seneste spil"), "resume")
+        XCTAssertNil(AssistantToolCatalog.arcadeCommand("Hvad betyder start mit seneste spil?"))
+        XCTAssertNil(AssistantToolCatalog.arcadeCommand("Start mit seneste spil og slet det"))
+        XCTAssertFalse(AssistantToolCatalog.discover("Åbn Arkaden", kind: nil, workspace: false,
+                                                     actions: [], web: false).contains(.arcade))
+        XCTAssertTrue(AssistantToolCatalog.discover("Åbn Arkaden", kind: nil, workspace: false,
+                                                    actions: [.arcade], web: false).contains(.arcade))
+    }
+
     func testPublicSearchNormalizesThousandsButRejectsUnrequestedYears() {
         let question = "Find brugte biler i Nordjylland til 60.000–70.000 kr., hvor de tager min Polo i bytte."
         var gate = AssistantToolGate()

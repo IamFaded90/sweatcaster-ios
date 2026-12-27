@@ -1,8 +1,10 @@
 import Foundation
+import UIKit
 import GoogleCast
 
 extension CastAppModel {
     func startCast(_ video: VideoCandidate, initialPosition: Double, preferences: CastLoadPreferences = .init()) {
+        guard !castInBackground else { return }
         currentAttemptIsPlaying = false
         guard let mediaURL = URL(string: video.url), ["http", "https"].contains(mediaURL.scheme?.lowercased() ?? "") else { return }
         castBackground.stop()
@@ -13,9 +15,7 @@ extension CastAppModel {
         checkingReceiver = nil
         needsStatusCheck = false
         sentAttempt = nil
-        pendingAutoCast = nil
-        pendingAutoCastDate = nil
-        pendingAutoCastPosition = 0
+        tvChoice.pending = nil
         castLoadPreferences = preferences
         retryTarget = (video, initialPosition)
         canRetryCast = false
@@ -24,9 +24,7 @@ extension CastAppModel {
         receiverErrorLogged = false
         addDiagnostic("Nyt castforsøg: \(video.title)")
         guard let session = GCKCastContext.sharedInstance().sessionManager.currentCastSession else {
-            pendingAutoCast = video
-            pendingAutoCastPosition = initialPosition
-            pendingAutoCastDate = Date()
+            tvChoice.pending = .init(video: video, position: initialPosition, attempt: id, created: Date())
             status = "Vælg din Chromecast — videoen starter automatisk bagefter."
             selectedTab = .remote
             let context = GCKCastContext.sharedInstance()
@@ -143,7 +141,7 @@ extension CastAppModel {
 
     func load(_ video: VideoCandidate, from mediaURL: URL, on session: GCKCastSession, hlsFormats: HLSFormats?,
               initialPosition: Double = 0) {
-        guard !castInBackground,
+        guard !castInBackground, UIApplication.shared.applicationState == .active,
               GCKCastContext.sharedInstance().sessionManager.currentCastSession === session else {
             loadStarted = nil
             castFeedback = nil

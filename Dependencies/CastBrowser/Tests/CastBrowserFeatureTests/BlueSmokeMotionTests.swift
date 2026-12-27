@@ -60,6 +60,21 @@ final class BlueSmokeMotionTests: XCTestCase {
         XCTAssertEqual(clock.time(at: start.addingTimeInterval(101)), 14.5, accuracy: 0.0001)
     }
 
+    func testWallpaperChoicesAndPausePriority() {
+        XCTAssertEqual(FadedSmokeStyle.key, "appearance.smokeStyle")
+        XCTAssertEqual(FadedSmokeStyle.allCases.first, .ink)
+        for style in FadedSmokeStyle.allCases {
+            XCTAssertEqual(FadedSmokeStyle(rawValue: style.rawValue), style)
+        }
+        for calm in [false, true] {
+            for pause in [state(visible: false, calm: calm), state(active: false, calm: calm),
+                          state(reduceMotion: true, calm: calm), state(lowPower: true, calm: calm)] {
+                XCTAssertFalse(pause.isAnimating)
+                XCTAssertEqual(pause.speed, 0)
+            }
+        }
+    }
+
     func testClockNeverRunsBackwardsOnAnEarlierTimelineFrame() {
         let start = Date(timeIntervalSince1970: 1_000)
         var clock = BlueSmokeClock()

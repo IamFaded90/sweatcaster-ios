@@ -5,6 +5,7 @@ from hashlib import sha256
 from io import BytesIO
 import json
 import math
+import re
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import shutil
@@ -71,7 +72,25 @@ def fields(body):
     if body.get("voice") and (body.get("instrumental") or mode == "inspiration" and body.get("source")):
         raise SongStudioError("Prøv egen stemme med en ny sang eller et remix, uden instrumentalvalg.")
     extra = {}
+    if body.get("bpm") is not None:
+        if type(body["bpm"]) is not int or not 40 <= body["bpm"] <= 240:
+            raise SongStudioError("Vælg et tempo mellem 40 og 240 BPM.")
+        extra["bpm"] = body["bpm"]
+    if body.get("musicalKey") is not None:
+        key = body["musicalKey"]
+        if not isinstance(key, str) or not re.fullmatch(r"[A-G][#b]?m?", key):
+            raise SongStudioError("Vælg en toneart, fx G eller Am.")
+        extra["musicalKey"] = key
+    if body.get("timeSignature") is not None:
+        if body["timeSignature"] not in ("2/4", "3/4", "4/4", "6/8"):
+            raise SongStudioError("Vælg en gyldig taktart.")
+        extra["timeSignature"] = body["timeSignature"]
     preserve = body.get("preserveRecordedVocal", False)
+    isolated = body.get("isolatedVocal", False)
+    if type(isolated) is not bool or (isolated and preserve is not True):
+        raise SongStudioError("Vælg at beholde din indspillede solovokal.")
+    if isolated:
+        extra["isolatedVocal"] = True
     if type(preserve) is not bool:
         raise SongStudioError("Vælg, om originalens indspillede vokal skal bevares.")
     if preserve:
@@ -141,10 +160,18 @@ class SongStudio:
         }
         return result
 
+    @staticmethod
+    def isolated_vocal_available():
+        # A dry recording already is the vocal stem. Only the mixer is needed.
+        return bool(shutil.which("ffmpeg"))
+
     def submit(self, key, body):
         key = identifier(key)
         value = fields(body)
-        if (value.get("preserveRecordedVocal") or value.get("lyricsChoice") == "backing") and not self.remix.available():
+        if value.get("isolatedVocal"):
+            if not self.isolated_vocal_available():
+                raise SongStudioError("PC’en mangler FFmpeg til at blande din optagelse med musikken.")
+        elif (value.get("preserveRecordedVocal") or value.get("lyricsChoice") == "backing") and not self.remix.available():
             raise SongStudioError("PC’ens vokaladskillelse er ikke klar. Opdatér PC-delen, og prøv igen.")
         incoming = {}
         for name in ("source", "voice", "styleReference"):
@@ -173,6 +200,10 @@ class SongStudio:
             except SongStudioError:
                 label = {"source": "Musikreferencen", "voice": "Stemmereferencen", "styleReference": "Stilreferencen"}[name]
                 raise SongStudioError(f"{label} skal være en læsbar WAV på højst {limit} sekunder med højst to kanaler.") from None
+        if value.get("isolatedVocal"):
+            with wave.open(BytesIO(incoming["source"]), "rb") as take:
+                if not any(take.readframes(round(value["seconds"] * take.getframerate()))):
+                    raise SongStudioError("Din optagelse er lydløs. Tjek mikrofonen og optag igen.")
         if value["mode"] == "remix" and value["seconds"] > durations["source"] + 0.1:
             raise SongStudioError("Remixet kan ikke være længere end lydklippet. Vælg en længere lydfil eller en kortere sang.")
         with self.lock:
@@ -323,7 +354,7 @@ class SongStudio:
                             self.save(value)
                     return False
                 remix_files = None
-                if value.get("preserveRecordedVocal"):
+                if value.get("preserveRecordedVocal") and not value.get("isolatedVocal"):
                     with self.lock:
                         if self.load(value["id"])["state"] == "removed":
                             return True
@@ -352,7 +383,7 @@ class SongStudio:
                         source_for_engine = source if source.exists() else None
                     references = {"style": style} if style.exists() else {}
                     project = dict(value)
-                    if remix_files:
+                    if value.get("preserveRecordedVocal"):
                         project.update(instrumental=True, lyrics="", prompt=value["prompt"][:1250] +
                             ", instrumental accompaniment only, no vocals, preserve the source tempo, key, chord changes and timing")
                     elif value.get("lyricsChoice") == "backing":
@@ -394,9 +425,10 @@ class SongStudio:
                         return True
                     value.update(stage="mixing", updated=time.time(), notice="Lægger originalens vokal over det nye remix uden ekstra rumklang…")
                     self.save(value)
-                files = self.remix.prepare(self.folder(value["id"]) / "source.wav", value["seconds"])
+                recording = self.folder(value["id"]) / "source.wav"
+                vocal = recording if value.get("isolatedVocal") else self.remix.prepare(recording, value["seconds"])["vocals"]
                 mixed = destination.with_name("mixed.tmp")
-                self.remix.finish(files["vocals"], destination, mixed, value["seconds"])
+                self.remix.finish(vocal, destination, mixed, value["seconds"])
                 mixed.replace(destination)
             elif value.get("lyricsChoice") == "backing":
                 with self.lock:
@@ -414,6 +446,8 @@ class SongStudio:
                     self.remix.finish(files["vocals"], destination.with_name("source.wav"), mixed, value["seconds"])
                     mixed.replace(destination)
             duration = self.checked_wave(destination)
+            if value.get("preserveRecordedVocal") and duration + 0.1 < value["seconds"]:
+                raise SongEngineError("Vokalmixet er kortere end valgt. Din optagelse er bevaret.")
             if value.get("lyricsChoice") == "backing" and duration + 0.1 < value["seconds"]:
                 raise SongEngineError("Vokalmixet er for kort. Din egen musik er bevaret.")
             with self.lock:

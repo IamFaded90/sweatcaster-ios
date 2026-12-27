@@ -18,6 +18,7 @@ public enum AgentMemoryReview {
         let trim = CharacterSet(charactersIn: " .!")
         let subject = key(String(request[prefix.upperBound...]).trimmingCharacters(in: trim))
         guard !subject.isEmpty, subject == key(statement.trimmingCharacters(in: trim)),
+              subject.range(of: #"^(?:det|den|dette|det her|den her|det der|det hele|ovenstående|det sidste|this|that|it|the above)(?: til (?:senere|næste gang)| for later)?$"#, options: .regularExpression) == nil,
               subject.range(of: #"^(?:ikke|aldrig|intet|lige ikke|du ikke|do not|not|never|don't|don’t)\b"#, options: .regularExpression) == nil,
               subject.range(of: #"\b(?:adgangskode\w*|password\w*|kodeord\w*|pinkode\w*|api[- ]?(?:key|nøgle)\w*|cpr\w*|token|secret)\b"#,
                             options: .regularExpression) == nil else { return false }

@@ -2,6 +2,8 @@
 // Definerer studiets modeller, billedfremviser og stemmehjælp.
 
 import AVFAudio
+import CryptoKit
+import Security
 import CoreTransferable
 import ImageIO
 import MediaGenerationKit
@@ -41,6 +43,17 @@ struct LumiReplyTiming {
     var firstTextDelay: Duration? { firstText.map { submitted.duration(to: $0) } }
     var acceptedDelay: Duration? { accepted.map { submitted.duration(to: $0) } }
     var audioDelay: Duration? { playbackStarted.map { submitted.duration(to: $0) } }
+}
+
+extension Array where Element == PrivateChatTurn {
+    @discardableResult mutating func detachImage(named name: String) -> Bool {
+        var changed = false
+        for index in indices {
+            if self[index].imageName == name { self[index].imageName = nil; changed = true }
+            if self[index].imageParentName == name { self[index].imageParentName = nil; changed = true }
+        }
+        return changed
+    }
 }
 
 struct PrivateChatTurn: Codable, Identifiable {
@@ -100,6 +113,44 @@ struct PrivateStudioArchive {
         catch where LocalFileStore.isMissing(error) { return }
     }
 
+    // A device-only key, kept separate from PC pairing and all cloud credentials.
+    private func archiveKey(create: Bool) throws -> SymmetricKey {
+        let query: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: "dk.fadedai.private-studio",
+            kSecAttrAccount as String: "resume-v1"
+        ]
+        var lookup = query
+        lookup[kSecReturnData as String] = true
+        var item: CFTypeRef?
+        let status = SecItemCopyMatching(lookup as CFDictionary, &item)
+        if status == errSecSuccess, let bytes = item as? Data, bytes.count == 32 {
+            return SymmetricKey(data: bytes)
+        }
+        guard create, status == errSecItemNotFound else { throw APIError.storage }
+        let key = SymmetricKey(size: .bits256)
+        var record = query
+        record[kSecAttrAccessible as String] = kSecAttrAccessibleWhenUnlockedThisDeviceOnly
+        record[kSecValueData as String] = key.withUnsafeBytes { Data($0) }
+        let result = SecItemAdd(record as CFDictionary, nil)
+        if result == errSecDuplicateItem { return try archiveKey(create: false) }
+        guard result == errSecSuccess else { throw APIError.storage }
+        return key
+    }
+
+    private static let marker = Data("FadedAI.Private.v1:".utf8)
+    private func seal(_ data: Data, at url: URL, key: SymmetricKey) throws {
+        let box = try AES.GCM.seal(data, using: key, authenticating: Data(url.lastPathComponent.utf8))
+        guard let combined = box.combined else { throw LocalFileStore.Failure.invalidFile }
+        try LocalFileStore.writeBytes(Self.marker + combined, to: url, within: store.root)
+    }
+
+    private func open(_ raw: Data, at url: URL, key: SymmetricKey) throws -> Data {
+        guard raw.starts(with: Self.marker) else { throw LocalFileStore.Failure.invalidFile }
+        let box = try AES.GCM.SealedBox(combined: raw.dropFirst(Self.marker.count))
+        return try AES.GCM.open(box, using: key, authenticating: Data(url.lastPathComponent.utf8))
+    }
+
     private func validate(_ snapshot: Snapshot) throws {
         let ids = Set(snapshot.turns.map(\.id))
         guard ids.count == snapshot.turns.count, snapshot.images.count <= 16,
@@ -109,17 +160,32 @@ struct PrivateStudioArchive {
     }
 
     func load() throws -> (Snapshot, [UUID: Data])? {
-        let snapshot: Snapshot
-        do { snapshot = try store.read(Snapshot.self, from: index) }
-        catch where LocalFileStore.isMissing(error) { return nil }
+        let raw: Data
+        let overhead = Self.marker.count + 28 // default nonce + authentication tag
+        do {
+            let url = try LocalFileStore.safeWriteURL(index, within: store.root)
+            raw = try LocalFileStore.readBytes(from: url, maximumBytes: store.maximumBytes + overhead)
+        } catch where LocalFileStore.isMissing(error) { return nil }
+        let legacy = raw.first == 0x7B // old JSONEncoder output starts with {
+        let key = try archiveKey(create: legacy)
+        let json = legacy ? raw : try open(raw, at: index, key: key)
+        let snapshot = try JSONDecoder().decode(Snapshot.self, from: json)
         try validate(snapshot)
         var bytes = [UUID: Data]()
         var remaining = 128_000_000
         for id in snapshot.assets {
-            let data = try LocalFileStore.readBytes(from: blob(id), maximumBytes: min(remaining, 48_000_000))
-            guard !data.isEmpty else { throw LocalFileStore.Failure.invalidFile }
+            let limit = min(remaining, 48_000_000)
+            let stored = try LocalFileStore.readBytes(from: blob(id), maximumBytes: limit + overhead)
+            let plaintext = legacy && !stored.starts(with: Self.marker)
+            let data = plaintext ? stored : try open(stored, at: blob(id), key: key)
+            guard !data.isEmpty, data.count <= limit else { throw LocalFileStore.Failure.invalidFile }
             bytes[id] = data
             remaining -= data.count
+        }
+        // Commit index last. A failed migration can reopen both old and converted blobs.
+        if legacy {
+            for (id, data) in bytes { try seal(data, at: blob(id), key: key) }
+            try seal(json, at: index, key: key)
         }
         return (snapshot, bytes)
     }
@@ -140,10 +206,13 @@ struct PrivateStudioArchive {
         let files = try manager.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)
         let existing = Set(files.compactMap { UUID(uuidString: $0.lastPathComponent) })
         do {
+            let key = try archiveKey(create: !store.exists(index))
+            let json = try JSONEncoder().encode(snapshot)
+            guard json.count <= store.maximumBytes else { throw LocalFileStore.Failure.tooLarge }
             for (id, data) in bytes where !existing.contains(id) {
-                try LocalFileStore.writeBytes(data, to: blob(id), within: directory)
+                try seal(data, at: blob(id), key: key)
             }
-            try store.write(snapshot, to: index)
+            try seal(json, at: index, key: key)
         } catch {
             for id in ids.subtracting(existing) { try? store.delete(blob(id)) }
             throw error
@@ -210,7 +279,60 @@ struct StudioCustomStyle: Codable, Identifiable, Equatable {
 }
 
 /// The style chips share the editor's draft. A style by itself isn't a subject.
+enum StudioLook: String, CaseIterable {
+    case coast = "Natur", photo = "Fotorealistisk", paint = "Akvarel", pencil = "Tegning"
+    case film = "Filmisk", album = "Albumcover", product = "Produktfoto", poster = "Plakat"
+
+    @MainActor var art: Image? {
+        switch self {
+        case .coast: MuseBoardPhoto.coast ?? MuseTool.garden.artwork
+        case .photo: MuseBoardPhoto.style(.photo)
+        case .paint: MuseBoardPhoto.style(.watercolor)
+        case .pencil: MuseBoardPhoto.style(.sketch)
+        case .film: MuseBoardPhoto.racing ?? MuseTool.dawn.artwork
+        case .album: MuseTool.vinyl.artwork
+        case .product: MuseTool.headphones.artwork
+        case .poster: MuseTool.rock.artwork
+        }
+    }
+
+    var canvas: StudioCanvas {
+        switch self {
+        case .film, .coast: .landscape
+        case .poster, .pencil: .portrait
+        default: .square
+        }
+    }
+
+    var subject: String {
+        switch self {
+        case .coast: "En lille hytte ved havet i morgensol"
+        case .photo: "En rød ræv ved en stille skovsø"
+        case .paint: "En blomstrende have i blød sommerregn"
+        case .pencil: "En ugle på en gren i måneskin"
+        case .film: "En racerbil på en våd vej med neonlys"
+        case .album: "En sort vinylplade over et lilla bylandskab"
+        case .product: "Hovedtelefoner i børstet stål på en mørk sokkel"
+        case .poster: "En elektrisk guitar i en kegle af gyldent lys"
+        }
+    }
+
+    func applying(to draft: StudioImageDraft, reference: Bool) -> String? {
+        let fallback = reference ? "Bevar motivet i mit foto og skift billedets stil" : subject
+        let text = rawValue + ": " + (draft.hasSubject ? draft.subject : fallback)
+        return text.count <= 2000 ? text : nil
+    }
+}
+
 struct StudioImageDraft {
+    // Keep saved prompts editable. Expand only at the local render boundary.
+    static func localPrompt(_ text: String) -> String {
+        let draft = StudioImageDraft(text)
+        guard draft.hasSubject, let style = StudioImageStyle.named(draft.style) else { return text }
+        if draft.subject.localizedCaseInsensitiveContains(style.addition) { return draft.subject }
+        let expanded = draft.subject + ", " + style.addition
+        return expanded.count <= 2000 ? expanded : text
+    }
     let style: String?
     let subject: String
 
@@ -523,6 +645,24 @@ struct StudioImageDetails: Codable, Sendable {
     var steps: Int? = nil
     var tags: [String] = []
     var favorite = false
+    // Older sidecars decode without a folder or a parent. Never resolve a
+    // stored name as a path. Version links may only select indexed images.
+    var folder: String?
+    var parentImageName: String?
+    var editOperation: String?
+
+    func derived(from original: URL, operation: String) -> Self {
+        var copy = self
+        copy.parentImageName = original.lastPathComponent
+        copy.editOperation = operation
+        return copy
+    }
+
+    static func folderName(_ raw: String) -> String? {
+        let name = String(raw.trimmingCharacters(in: .whitespacesAndNewlines).prefix(48))
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        return name.isEmpty ? nil : name
+    }
 }
 
 enum StudioImageRoute: String, CaseIterable, Identifiable {
@@ -642,7 +782,21 @@ struct StudioReferenceMask: Sendable {
     }
 }
 
+enum StudioCanvas: String, CaseIterable, Sendable {
+    case square = "Firkant", portrait = "Høj", landscape = "Bred"
+    func dimensions(edge: Int) -> (width: Int, height: Int) {
+        let short = max(64, edge * 3 / 4 / 64 * 64)
+        switch self {
+        case .square: return (edge, edge)
+        case .portrait: return (short, edge)
+        case .landscape: return (edge, short)
+        }
+    }
+}
+
 struct StudioImageRequest {
+    var enhance = false
+    var canvas: StudioCanvas = .square
     let model: String
     let route: StudioImageRoute
     let pcModel: StudioPCImageModel
@@ -674,10 +828,9 @@ struct StudioImageRequest {
     }
 
     var supportsReferencePair: Bool {
-        guard isPrivate else { return false }
         switch route {
         case .phone: return model == StudioImageModel.fluxKlein.id
-        case .pc: return pcModel.isFlux
+        case .pc: return isPrivate && pcModel.isFlux
         case .automatic, .nvidia: return false
         }
     }
@@ -729,15 +882,22 @@ struct StudioImageShareController: UIViewControllerRepresentable {
 }
 
 struct StudioImageViewer: View {
-    let files: [URL]
+    let initialFiles: [URL]
+    let library: [URL]
+    let metadata: [URL: StudioImageDetails]
     let privateImages: [URL: Data]
+    @State private var linkedFiles: [URL] = []
+    private var files: [URL] { initialFiles + linkedFiles }
     @State var selected: URL
     @Environment(\.dismiss) var dismiss
     @State private var viewerDetails = StudioImageDetails()
     @State private var showViewerInfo = false
 
-    init(files: [URL], selected: URL, privateImages: [URL: Data] = [:]) {
-        self.files = files
+    init(files: [URL], selected: URL, privateImages: [URL: Data] = [:],
+         library: [URL] = [], metadata: [URL: StudioImageDetails] = [:]) {
+        self.initialFiles = files
+        self.library = library
+        self.metadata = metadata
         self.privateImages = privateImages
         _selected = State(initialValue: selected)
     }
@@ -752,6 +912,36 @@ struct StudioImageViewer: View {
 
     private func loadViewerDetails() {
         viewerDetails = StudioImageSidecar.read(selected) ?? StudioImageDetails()
+    }
+
+    // One hop at a time also handles missing originals and cyclic metadata.
+    @ViewBuilder private var versionMenu: some View {
+        let parentName = metadata[selected]?.parentImageName
+        let parent = library.first { $0 != selected && $0.lastPathComponent == parentName }
+        let children = library.filter { $0 != selected && metadata[$0]?.parentImageName == selected.lastPathComponent }
+        if parentName != nil || !children.isEmpty {
+            Menu {
+                if let parent {
+                    Button("Forrige version", systemImage: "arrow.uturn.backward") { showVersion(parent) }
+                } else if parentName != nil {
+                    Text("Forrige version mangler")
+                }
+                ForEach(Array(children.enumerated()), id: \.offset) { index, child in
+                    Button("\(index + 1) · \(metadata[child]?.editOperation ?? "Ny version")") {
+                        showVersion(child)
+                    }
+                }
+            } label: {
+                Label("Versioner", systemImage: "clock.arrow.circlepath")
+            }
+            .accessibilityLabel("Versioner")
+        }
+    }
+
+    private func showVersion(_ file: URL) {
+        guard library.contains(file) else { return }
+        if !files.contains(file) { linkedFiles.append(file) }
+        selected = file
     }
 
     private func toggleViewerFavorite() {
@@ -788,7 +978,10 @@ struct StudioImageViewer: View {
             .tabViewStyle(.page(indexDisplayMode: files.count > 1 ? .automatic : .never))
             .musePageSurface()
             .navigationTitle("Billedfremviser").navigationBarTitleDisplayMode(.inline)
-            .toolbar { Button("Luk") { dismiss() } }
+            .toolbar {
+                ToolbarItem(placement: .topBarLeading) { versionMenu }
+                ToolbarItem(placement: .topBarTrailing) { Button("Luk") { dismiss() } }
+            }
             .safeAreaInset(edge: .bottom, spacing: 0) {
                 if selectedIsLibraryFile { viewerActionBar }
             }
@@ -829,6 +1022,8 @@ struct StudioImageViewer: View {
         NavigationStack {
             Form {
                 LabeledContent("Fil", value: selected.lastPathComponent)
+                if let folder = viewerDetails.folder { LabeledContent("Mappe", value: folder) }
+                if let edit = viewerDetails.editOperation { LabeledContent("Ændring", value: edit) }
                 LabeledContent("Model", value: viewerDetails.model.map {
                     StudioImageModel(rawValue: $0)?.title ?? $0
                 } ?? "Ikke registreret")

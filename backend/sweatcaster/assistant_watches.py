@@ -81,7 +81,7 @@ class AssistantWatches:
                 if tuple(row[:3]) != (owner, kind, target):
                     raise WatchError("Dette id tilhører en anden overvågning.")
                 # A stale phone sync must never restart a completed one-shot watcher.
-                if not row[4] and row[3] != enabled:
+                if value.get("createOnly") is not True and not row[4] and row[3] != enabled:
                     db.execute("UPDATE watches SET enabled=?, revision=revision+1, due=0 WHERE id=?", (enabled, key))
             else:
                 if db.execute("SELECT COUNT(*) FROM watches").fetchone()[0] >= 100:

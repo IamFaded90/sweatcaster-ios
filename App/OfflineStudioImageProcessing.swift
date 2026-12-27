@@ -4,9 +4,344 @@
 import CoreImage
 import ImageIO
 import MediaGenerationKit
+import CryptoKit
 import Observation
 import SwiftUI
 import UIKit
+import AVFoundation
+
+/// Local camera motion, separate from generative video. A single downsampled,
+/// orientation-corrected image is reused across the entire streaming export.
+enum StudioPhotoMotion: String, CaseIterable, Sendable {
+    case closer = "Zoom ind", wider = "Zoom ud", pan = "Panorér"
+
+    func rect(in size: CGSize, fraction: CGFloat) -> CGRect {
+        let t = min(1, max(0, fraction))
+        let eased = t * t * (3 - 2 * t)
+        let scale: CGFloat = switch self {
+        case .closer: 1 + 0.16 * eased
+        case .wider: 1.16 - 0.16 * eased
+        case .pan: 1.18
+        }
+        let w = size.width * scale, h = size.height * scale
+        return CGRect(x: (size.width - w) * (self == .pan ? eased : 0.5),
+                      y: (size.height - h) / 2, width: w, height: h)
+    }
+
+    func movie(_ image: CGImage, seconds: Int) async throws -> URL {
+        let w = image.width & ~1, h = image.height & ~1
+        guard min(w, h) >= 64, max(w, h) <= 1440, [3, 5, 8].contains(seconds) else {
+            throw CocoaError(.fileReadCorruptFile)
+        }
+        let count = seconds * 24
+        let size = CGSize(width: w, height: h)
+        return try await PhoneVideoExport.write(width: w, height: h, frameCount: count, frameRate: 24,
+            root: FileManager.default.temporaryDirectory.appendingPathComponent("StudioMotion", isDirectory: true),
+            acceptsDuration: { abs($0 - Double(seconds)) < 0.01 }) { index, output, stride in
+            guard let address = output.baseAddress, output.count >= stride * h,
+                  let context = CGContext(data: address, width: w, height: h, bitsPerComponent: 8,
+                      bytesPerRow: stride, space: CGColorSpaceCreateDeviceRGB(),
+                      bitmapInfo: CGBitmapInfo.byteOrder32Little.rawValue | CGImageAlphaInfo.premultipliedFirst.rawValue)
+            else { return false }
+            context.setFillColor(gray: 0, alpha: 1)
+            context.fill(CGRect(origin: .zero, size: size))
+            context.interpolationQuality = .high
+            context.draw(image, in: rect(in: size, fraction: CGFloat(index) / CGFloat(count - 1)))
+            return true
+        }
+    }
+}
+
+private enum StudioMotionSource: Sendable {
+    case file(URL), bytes(Data)
+
+    func read() async -> CGImage? {
+        let source: CGImageSource?
+        switch self {
+        case .file(let url):
+            guard url.isFileURL,
+                  let info = try? url.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey]),
+                  info.isRegularFile == true, info.isSymbolicLink != true else { return nil }
+            source = CGImageSourceCreateWithURL(url as CFURL, nil)
+        case .bytes(let data):
+            source = CGImageSourceCreateWithData(data as CFData, nil)
+        }
+        guard let source else { return nil }
+        return CGImageSourceCreateThumbnailAtIndex(source, 0, [
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceCreateThumbnailWithTransform: true,
+            kCGImageSourceShouldCacheImmediately: true,
+            kCGImageSourceThumbnailMaxPixelSize: 1440
+        ] as CFDictionary)
+    }
+}
+
+struct StudioPhotoMotionButton: View {
+    private let source: StudioMotionSource
+    private let api: LiveAPI?
+    @State private var show = false
+    init(file: URL, api: LiveAPI?) { source = .file(file); self.api = api }
+    init(data: Data, api: LiveAPI?) { source = .bytes(data); self.api = api }
+
+    var body: some View {
+        Button("Giv liv", systemImage: "play.circle") { show = true }
+            .accessibilityHint("Vælg kamerabevægelse på iPhone eller AI-video på din parrede PC.")
+            .sheet(isPresented: $show) { StudioPhotoMotionSheet(source: source, api: api) }
+    }
+}
+
+/// Thumbnails reuse the photo already decoded for export. The preview follows
+/// the same camera path as the local renderer without rendering video frames.
+struct StudioMotionChoice: View {
+    let image: CGImage
+    let motion: StudioPhotoMotion
+    let selected: Bool
+    let select: () -> Void
+    @Environment(\.fadedPalette) private var palette
+    @Environment(\.accessibilityReduceMotion) private var reduced
+    @AppStorage(AppStorageKeys.qolReduceMotion) private var calm = false
+    @State private var advanced = false
+
+    private var symbol: String {
+        switch motion {
+        case .closer: "plus.magnifyingglass"
+        case .wider: "minus.magnifyingglass"
+        case .pan: "arrow.left.and.right"
+        }
+    }
+
+    var body: some View {
+        let highlight = palette.theme == .faded ? StudioMuseBoard.accent : palette.cyan
+        let shape = RoundedRectangle(cornerRadius: 16, style: .continuous)
+        Button(action: select) {
+            VStack(spacing: 5) {
+                GeometryReader { area in
+                    let frame = motion.rect(in: area.size, fraction: advanced ? 1 : 0)
+                    Image(decorative: image, scale: 1).resizable().scaledToFill()
+                        .frame(width: frame.width, height: frame.height).clipped()
+                        .offset(x: frame.minX, y: frame.minY)
+                }
+                .frame(height: 94)
+                .overlay(alignment: .bottom) {
+                    Image(systemName: symbol).font(.body.bold()).foregroundStyle(.white)
+                        .shadow(color: .black, radius: 3).padding(8)
+                }
+                .overlay(alignment: .topTrailing) {
+                    if selected {
+                        Image(systemName: "checkmark.circle.fill").font(.title3)
+                            .symbolRenderingMode(.palette).foregroundStyle(palette.onIris, highlight).padding(7)
+                    }
+                }
+                .clipShape(shape)
+                .overlay(shape.strokeBorder(selected ? highlight : palette.secondary.opacity(0.35), lineWidth: selected ? 2 : 1))
+                Text(motion.rawValue).font(.subheadline.weight(.medium)).foregroundStyle(palette.text)
+            }
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(motion.rawValue)
+        .accessibilityAddTraits(selected ? .isSelected : [])
+        .onChange(of: selected && !reduced && !calm, initial: true) { _, play in
+            advanced = false
+            if play { withAnimation(.easeInOut(duration: 1.6)) { advanced = true } }
+        }
+    }
+}
+
+struct StudioMotionAction: View {
+    @Environment(\.fadedPalette) private var palette
+    @Environment(\.isEnabled) private var enabled
+    let action: () -> Void
+
+    var body: some View {
+        if palette.theme == .faded {
+            Button(action: action) {
+                Label("Lav video", systemImage: "play").font(.headline.bold())
+                    .foregroundStyle(.white)
+                    .shadow(color: .black.opacity(0.45), radius: 2, y: 1)
+                    .frame(maxWidth: .infinity, minHeight: 52)
+                    .background(StudioMuseBoard.primary, in: .rect(cornerRadius: 18))
+            }.buttonStyle(.plain).opacity(enabled ? 1 : 0.48)
+        } else {
+            FadedPrimaryButton("Lav video", icon: "play", action: action)
+        }
+    }
+}
+
+private struct StudioPhotoMotionSheet: View {
+    let source: StudioMotionSource
+    let api: LiveAPI?
+    @State private var usePC = false
+    @State private var submittingToPC = false
+    @State private var motionPrompt = ""
+    @Environment(\.pcBotTools) private var scope
+    @State private var expanded = false
+    @Environment(\.accessibilityReduceMotion) private var reduced
+    @AppStorage(AppStorageKeys.qolReduceMotion) private var calm = false
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.fadedPalette) private var palette
+    @State private var image: CGImage?
+    @State private var move = StudioPhotoMotion.closer
+    @State private var seconds = 5
+    @State private var job: UUID?
+    @State private var clip: URL?
+    @State private var player: AVPlayer?
+    @State private var errorText: String?
+
+    var body: some View {
+        NavigationStack {
+            ScrollView {
+                VStack(spacing: 12) {
+                    if let player, let clip {
+                        StudioFittedVideo(player: player).clipShape(.rect(cornerRadius: 18))
+                        ShareLink(item: clip) { Label("Del eller gem MP4", systemImage: "square.and.arrow.up") }
+                            .buttonStyle(FadedButtonStyle(kind: .primary))
+                        Button("Skift bevægelse", systemImage: "arrow.uturn.backward") { discard() }
+                    } else if let image {
+                        photoPreview(image)
+                        motionPanel(image)
+                    } else if errorText == nil { ProgressView("Åbner foto…") }
+                    if let errorText { Text(errorText).foregroundStyle(palette.warning) }
+                }.padding()
+            }
+            .scrollDismissesKeyboard(.interactively)
+            .background {
+                if palette.theme == .faded { StudioMuseBoard.background.ignoresSafeArea() }
+                else { FadedBackground(variant: .studio) }
+            }
+            .toolbar(.hidden, for: .navigationBar)
+            .safeAreaInset(edge: .top, spacing: 0) {
+                HStack {
+                    VStack(alignment: .leading, spacing: 0) {
+                        Text("Billedstudie").font(.title.bold()).foregroundStyle(palette.text)
+                        Text("FadedAI").font(.subheadline).foregroundStyle(palette.secondary)
+                    }.accessibilityAddTraits(.isHeader)
+                    Spacer()
+                    Button { dismiss() } label: {
+                        Image(systemName: "xmark").font(.headline)
+                            .frame(width: 44, height: 44)
+                            .foregroundStyle(palette.cyan)
+                            .background(palette.raised, in: Circle())
+                    }.accessibilityLabel("Luk Giv liv").disabled(submittingToPC)
+                }
+                .padding(.horizontal, 18).padding(.vertical, 8)
+                .background(.ultraThinMaterial)
+            }
+        }
+        .interactiveDismissDisabled(submittingToPC)
+        .onChange(of: usePC) { _, _ in errorText = nil }
+        .onChange(of: scope?.owner) { _, _ in motionPrompt = "" }
+        .onChange(of: api?.queueTargetID) { _, _ in
+            motionPrompt = ""
+            submittingToPC = false
+            usePC = false
+        }
+        .task {
+            let loaded = await source.read()
+            guard !Task.isCancelled else { return }
+            if let loaded, min(loaded.width, loaded.height) >= 64 { image = loaded }
+            else { errorText = "Vælg et læsbart foto med mindst 64 pixels på hver led." }
+        }
+        .task(id: job) {
+            guard !usePC, let id = job, let image else { return }
+            defer { if job == id { job = nil } }
+            do {
+                let url = try await move.movie(image, seconds: seconds)
+                guard !Task.isCancelled, job == id else {
+                    try? FileManager.default.removeItem(at: url)
+                    return
+                }
+                clip = url
+                player = AVPlayer(url: url)
+            } catch {
+                if !Task.isCancelled && job == id {
+                    errorText = (error as? PhoneVideoFrameCheck.Problem)?.errorDescription
+                        ?? "Videoen kunne ikke gemmes. Kontrollér pladsen, og prøv igen."
+                }
+            }
+        }
+        .onDisappear { job = nil; discard() }
+    }
+
+    private func photoPreview(_ photo: CGImage) -> some View {
+        Color.clear.aspectRatio(1.38, contentMode: .fit)
+            .overlay {
+                if expanded {
+                    Image(decorative: photo, scale: 1).resizable().scaledToFit()
+                } else {
+                    Image(decorative: photo, scale: 1).resizable().scaledToFill()
+                }
+            }
+            .clipShape(.rect(cornerRadius: 22))
+            .overlay(alignment: .topTrailing) {
+                Button {
+                    withAnimation(reduced || calm ? nil : .easeInOut(duration: 0.22)) { expanded.toggle() }
+                } label: {
+                    Image(systemName: expanded ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right")
+                        .foregroundStyle(.white).frame(width: 44, height: 44)
+                        .background(.black.opacity(0.54), in: Circle())
+                }.accessibilityLabel(expanded ? "Udfyld rammen" : "Vis hele billedet").padding(8)
+            }
+    }
+
+    private func motionPanel(_ photo: CGImage) -> some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Label("Giv liv", systemImage: "play.circle").font(.title2.bold())
+                .foregroundStyle(palette.text).accessibilityAddTraits(.isHeader)
+            Group {
+                if palette.theme == .faded { StudioMuseBoard.device(onPC: $usePC) }
+                else { MuseStudioDevice(onPC: $usePC) }
+            }.disabled(job != nil || submittingToPC)
+            if usePC {
+                if let api {
+                    StudioPCMotionPanel(api: api, image: photo, busy: $submittingToPC, prompt: $motionPrompt)
+                        .id(api.queueTargetID)
+                } else {
+                    ContentUnavailableView("Ingen PC-forbindelse", systemImage: "desktopcomputer.trianglebadge.exclamationmark",
+                        description: Text("Forbind PC’en under Forbindelser, eller vælg iPhone."))
+                }
+            } else {
+                phoneControls(photo)
+            }
+        }
+        .padding(14)
+        .background(palette.card.opacity(0.42), in: .rect(cornerRadius: 22))
+        .overlay(RoundedRectangle(cornerRadius: 22).strokeBorder(palette.secondary.opacity(0.24)))
+    }
+
+    @ViewBuilder private func phoneControls(_ photo: CGImage) -> some View {
+        Text("Kamerabevægelse").font(.subheadline.weight(.medium))
+        HStack(alignment: .top, spacing: 8) {
+            ForEach(StudioPhotoMotion.allCases, id: \.self) { option in
+                StudioMotionChoice(image: photo, motion: option, selected: move == option) { move = option }
+            }
+        }.disabled(job != nil)
+        Group {
+            if palette.theme == .faded {
+                StudioMuseBoard.Pill(values: [3, 5, 8], selection: $seconds) { "\($0) sek." }
+            } else {
+                Picker("Varighed", selection: $seconds) {
+                    ForEach([3, 5, 8], id: \.self) { Text("\($0) sek.").tag($0) }
+                }.pickerStyle(.segmented)
+            }
+        }.disabled(job != nil)
+        if job != nil {
+            ProgressView("Laver video…")
+            FadedSecondaryButton("Stop", icon: "stop.fill") { job = nil }
+        } else {
+            StudioMotionAction {
+                errorText = nil
+                job = UUID()
+            }
+        }
+    }
+
+    private func discard() {
+        player?.pause()
+        player = nil
+        if let clip { try? FileManager.default.removeItem(at: clip) }
+        clip = nil
+    }
+}
 
 /// A mask is bound to the exact preview used by the editor and to one
 /// original. Only the fitted model image and the class mask enter inference.
@@ -138,6 +473,13 @@ struct StudioMaskEdit: Sendable {
     }
 }
 
+enum StudioStepMeter {
+    static func fraction(_ step: Int, of total: Int) -> Double? {
+        guard total > 0, step >= 0, step <= total else { return nil }
+        return Double(step) / Double(total)
+    }
+}
+
 @MainActor enum StudioImageGeneration {
     static var isHot: Bool {
         let state = ProcessInfo.processInfo.thermalState
@@ -182,6 +524,9 @@ struct StudioMaskEdit: Sendable {
                        seed: UInt32, source: Data? = nil, variation: Bool = false, destination: URL? = nil,
                        referenceMode: StudioReferenceMode? = nil, maskEdit: StudioMaskEdit? = nil,
                        secondReference: Data? = nil,
+                       canvas: StudioCanvas = .square,
+                       enhance: Bool = false,
+                       steps: (@Sendable (Double) -> Void)? = nil,
                        onLoaded: () throws -> Void = {}) async throws -> Data? {
         try Task.checkCancellation()
         guard model.isInstalled else { throw PhoneModelError.unavailable }
@@ -208,6 +553,18 @@ struct StudioMaskEdit: Sendable {
         try Task.checkCancellation()
         try onLoaded()
         model.applyRenderProfile(to: &pipeline.configuration)
+        if source == nil || variation {
+            let frame = canvas.dimensions(edge: model.renderSize)
+            pipeline.configuration.width = frame.width
+            pipeline.configuration.height = frame.height
+        }
+        if enhance {
+            guard maskEdit == nil, let directory, StudioEnhancer.installed(in: directory) else {
+                throw PhoneModelError.unavailable
+            }
+            pipeline.configuration.upscaler = StudioEnhancer.file
+            pipeline.configuration.upscalerScaleFactor = 2
+        }
         pipeline.configuration.batchCount = 1
         pipeline.configuration.batchSize = 1
         pipeline.configuration.seed = seed
@@ -242,7 +599,11 @@ struct StudioMaskEdit: Sendable {
                 pipeline.configuration.strength = 1
             }
         }
-        let results = try await pipeline.generate(prompt: prompt, negativePrompt: negative, inputs: inputs)
+        let results = try await pipeline.generate(prompt: prompt, negativePrompt: negative, inputs: inputs) { state in
+            if case let .generating(step, total) = state, let fraction = StudioStepMeter.fraction(step, of: total) {
+                steps?(fraction)
+            }
+        }
         try Task.checkCancellation()
         guard let result = results.first else { throw PhoneModelError.emptyResponse }
         if let maskEdit, result.width != maskEdit.canvas.width || result.height != maskEdit.canvas.height {
@@ -270,7 +631,33 @@ struct StudioMaskEdit: Sendable {
     }
 }
 
+@MainActor enum StudioEnhancer {
+    static let file = "realesrgan_x2plus_f16.ckpt"
+    static let bytes = 33_710_080
+    static func folder(_ model: StudioImageModel) -> URL? {
+        MediaGenerationEnvironment.default.externalUrls.first { root in
+            model.downloadFiles.allSatisfy { $0.matchesSize(at: root.appendingPathComponent($0.name)) }
+        }
+    }
+    static func installed(in folder: URL) -> Bool {
+        (try? LocalFileStore.checkedFileSize(folder.appendingPathComponent(file), maximumBytes: bytes)) == bytes
+    }
+    static func install(_ folder: URL) async throws {
+        guard let url = URL(string: "https://static.libnnc.org/" + file) else { throw APIError.input }
+        let (temp, response) = try await URLSession.shared.download(from: url)
+        defer { try? FileManager.default.removeItem(at: temp) }
+        guard (response as? HTTPURLResponse)?.statusCode == 200,
+              try LocalFileStore.checkedFileSize(temp, maximumBytes: bytes) == bytes else { throw APIError.input }
+        let data = try Data(contentsOf: temp, options: .mappedIfSafe)
+        let hash = SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
+        guard hash == "98ce77870b5ca059ec004fe8572182dc67ac8d6a2bba8a938df0ba44fbaccc66" else { throw APIError.input }
+        try Task.checkCancellation()
+        try LocalFileStore.writeBytes(data, to: folder.appendingPathComponent(file), within: folder)
+    }
+}
+
 enum StudioImageFiles {
+    static let didDelete = Notification.Name("FadedAI.StudioImageFiles.didDelete")
     static var library: URL { URL.applicationSupportDirectory.appending(path: "StudioImages", directoryHint: .isDirectory) }
 
     static func prepare(_ url: URL) throws {
@@ -310,6 +697,13 @@ enum StudioImageFiles {
         try store.delete(file)
         StudioGalleryThumbnailCache.shared.remove(file)
         try? store.delete(file.appendingPathExtension("json"))
+        let name = file.lastPathComponent
+        var history = MigratedAppData.shared.regularStudioTurns()
+        if history.detachImage(named: name) {
+            do { try MigratedAppData.shared.saveRegularStudioTurns(history) }
+            catch { AppDiagnostics.record(error) }
+        }
+        NotificationCenter.default.post(name: didDelete, object: name)
     }
 }
 
@@ -436,6 +830,7 @@ extension OfflineStudio {
             let variation = request.sourceImage == nil && request.seed != nil && index > 0 ? created.first : nil
             let source: String
             let metadata: StudioImageDetails
+            let startedAt = ProcessInfo.processInfo.systemUptime
             let pcProgress = request.count > 1 ? "Forslag \(index + 1) af \(request.count) · " : ""
             if request.route == .nvidia {
                 guard !request.isPrivate, request.count == 1, request.sourceImage == nil,
@@ -497,6 +892,12 @@ extension OfflineStudio {
                     throw error
                 }
             }
+            if !request.isPrivate, source == "Telefon" {
+                let seconds = ProcessInfo.processInfo.systemUptime - startedAt
+                if seconds > 0 && seconds.isFinite {
+                    UserDefaults.standard.set(seconds, forKey: "studio.lastImageSeconds." + request.model)
+                }
+            }
             storeImageDetails(metadata, for: destination)
             imagePhase = .saving
             created.append(destination)
@@ -556,13 +957,13 @@ extension OfflineStudio {
         try checkImageBattery()
         let part = request.count > 1 ? "Genererer \(index + 1) af \(request.count)…" : "Genererer billede på telefonen…"
         let label = request.sourceImage != nil || variation != nil ? part + " Bruger dit billede som base…" : part
-        let data = try await renderStudioImage(model: model, prompt: request.prompt, lora: request.lora, seed: seed,
+        let data = try await renderStudioImage(model: model, prompt: StudioImageDraft.localPrompt(request.prompt), lora: request.lora, seed: seed,
                                                sourceImage: request.sourceImage, variation: variation,
                                                destination: request.isPrivate ? nil : destination, within: folder,
                                                label: label, negativePrompt: request.negative,
                                                privateOutput: request.isPrivate, referenceMode: request.referenceMode,
                                                referenceMask: request.referenceMask, secondReference: request.secondReference,
-                                               maskPhoto: request.maskPhoto)
+                                               maskPhoto: request.maskPhoto, canvas: request.canvas, enhance: request.enhance)
         try Task.checkCancellation()
         if request.isPrivate {
             guard privateSession, sessionUnlocked, !sessionExpired, sessionID == temporaryImagesID else { throw CancellationError() }
@@ -631,7 +1032,7 @@ extension OfflineStudio {
                                    label: String, negativePrompt: String = "",
                                    privateOutput: Bool = false, referenceMode: StudioReferenceMode? = nil,
                                    referenceMask: StudioReferenceMask? = nil, secondReference: Data? = nil,
-                                   maskPhoto: StudioEditingPhoto? = nil) async throws -> Data? {
+                                   maskPhoto: StudioEditingPhoto? = nil, canvas: StudioCanvas = .square, enhance: Bool = false) async throws -> Data? {
         if privateOutput, destination != nil { throw CocoaError(.fileWriteUnsupportedScheme) }
         let destination = try destination.map { try LocalFileStore.safeWriteURL($0, within: outputDirectory) }
         defer { imageCooling = false }
@@ -674,11 +1075,23 @@ extension OfflineStudio {
                         input = sourceImage
                         isVariation = false
                     }
+                    let renderID = UUID()
+                    imageStepID = renderID
+                    imageStepProgress = nil
+                    defer {
+                        if imageStepID == renderID { imageStepID = nil; imageStepProgress = nil }
+                    }
                     let generated = try await StudioImageGeneration.render(model: model, prompt: prompt, negative: negativePrompt,
                                                                   lora: lora, seed: seed, source: input,
                                                                   variation: isVariation, destination: destination,
                                                                   referenceMode: referenceMode, maskEdit: edit,
-                                                                  secondReference: secondReference) {
+                                                                  secondReference: secondReference, canvas: canvas,
+                                                                  enhance: enhance, steps: { fraction in
+                        Task { @MainActor in
+                            guard imageStepID == renderID, imagePhase == .creating else { return }
+                            imageStepProgress = max(imageStepProgress ?? 0, fraction)
+                        }
+                    }) {
                         status = label
                         imagePhase = .creating
                     }
@@ -744,7 +1157,7 @@ extension OfflineStudio {
                 try storePrivateImage(result, for: destination)
             }
             finished = true
-            storeImageDetails(details, for: destination)
+            storeImageDetails(details.derived(from: source, operation: "Forstørret til 4K"), for: destination)
             selectHistoryImage(destination)
             status = isPrivate ? "4K-billede klar i sessionen." : "4K-billede klar og gemt."
             offlineSuccessHaptic()
@@ -789,7 +1202,7 @@ extension OfflineStudio {
     }
 }
 
-private extension StudioImageModel {
+extension StudioImageModel {
     func referenceRenderSteps(masked: Bool) -> Int {
         self == .stableDiffusion ? (masked ? 28 : 24) : renderSteps
     }

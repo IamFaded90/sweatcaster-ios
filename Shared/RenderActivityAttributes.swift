@@ -141,3 +141,23 @@ struct FadedCastControl: LiveActivityIntent {
         return .result()
     }
 }
+
+#if canImport(SwiftUI)
+import SwiftUI
+
+enum FadedVideoSurface {
+    private static func rgb(_ red: Double, _ green: Double, _ blue: Double) -> Color {
+        Color(.sRGB, red: red / 255, green: green / 255, blue: blue / 255)
+    }
+    static let screenGradient = MeshGradient(
+        width: 3, height: 3,
+        points: [[0, 0], [0.48, 0], [1, 0],
+                 [0, 0.55], [0.49, 0.54], [1, 0.54],
+                 [0, 1], [0.49, 1], [1, 1]],
+        colors: [
+            rgb(21, 62, 119), rgb(25, 39, 110), rgb(36, 34, 138),
+            rgb(15, 41, 86), rgb(21, 37, 100), rgb(34, 35, 127),
+            rgb(13, 39, 70), rgb(24, 45, 87), rgb(33, 54, 105)
+        ])
+}
+#endif

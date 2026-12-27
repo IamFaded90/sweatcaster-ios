@@ -69,14 +69,7 @@ public struct AgentToolPolicy: Sendable {
     }
 
     public func catalog(_ specs: [AgentToolSpec], web: Bool, mail: Bool) -> [AgentToolSpec] {
-        specs.filter { spec in
-            guard allows(spec.name) else { return false }
-            switch Self.location(spec.name) {
-            case .local: return true
-            case .internet: return spec.name == "connected_read" || web
-            case .mailbox: return mail
-            }
-        }
+        specs.filter { $0.available(to: self, web: web, mail: mail) }
     }
 }
 

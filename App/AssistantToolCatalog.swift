@@ -4,53 +4,30 @@ import PhoneAgentCore
 #endif
 
 enum AssistantToolCatalog {
-    enum ID: String, Codable, CaseIterable, Sendable {
-        case findTools = "find_tools", context = "working_context"
-        case listFiles = "workspace_list", readFile = "workspace_read", readFiles = "workspace_read_many", saveNote = "save_note", shortcuts = "shortcut_list"
-        case song = "open_song", images = "open_images", browser = "open_browser", workspace = "open_workspace"
-        case web = "web_search"
-        case capabilities = "inspect_capabilities"
-        case startSong = "create_song", jobStatus = "job_status"
-        case script = "run_javascript"
-        case audioAnalysis = "analyze_music"
-        case visualReview = "review_result"
-        case watchCreate = "watch_create", watchList = "watch_list"
-        var title: String {
-            switch self {
-            case .findTools: "Find relevante værktøjer; input er emnet"
-            case .context: "Læs det aktuelle arbejdsvalg"
-            case .listFiles: "Find filer i denne agents arbejdsrum; input er et søgeord eller tomt for de nyeste"
-            case .readFile: "Læs en fil; input er filens UUID fra workspace_list"
-            case .readFiles: "Læs op til tre kilder i ét kald; input er en JSON-liste af UUID’er fra workspace_list"
-            case .saveNote: "Gem en kort note i arbejdsrummet; input er teksten (højst 2400 UTF-8 bytes)"
-            case .shortcuts: "Vis denne agents registrerede iPhone-genveje"
-            case .song: "Klargør Sangstudiet; input er musikbeskrivelsen"
-            case .images: "Klargør billedstudiet; input er beskrivelsen"
-            case .browser: "Åbn agentbrowseren; input er opgaven"
-            case .workspace: "Åbn agentens arbejdsrum; input er opgaven"
-            case .web: "Søg på nettet; input er en offentlig søgning"
-            case .capabilities: "Mål tilgængelige modeller, PC, tjenester og iPhone-RAM; input er tomt"
-            case .startSong: "Start den sang/remix brugeren har bedt om; bruger original anmodning og valgt Sangstudie-placering"
-            case .jobStatus: "Læs denne agents faktiske sangjob og resultater"
-            case .script: "Beregn/sortér lokalt; input er en JSON-streng med name, code (JS-funktionskrop med return), fileID fra workspace_list ELLER input. Ingen net/systemadgang; resultat gemmes som ny fil"
-            case .audioAnalysis: "Mål den valgte sangs faktiske lyd: tempo, niveau og puls. Ingen genre-gæt fra titlen"
-            case .visualReview: "Se det valgte resultatbillede eller tre videobilledprøver mod brugerens krav"
-            case .watchCreate: "Overvåg brugerens udtrykkelige HTTPS-link, eller giv besked når denne agents seneste sangjob er færdigt"
-            case .watchList: "Læs denne agents overvågninger og seneste hændelser"
-            }
+    typealias ID = AgentToolCatalog.ChatID
+
+    // Exact commands only. Neither quoted text nor a model-supplied argument can start a game.
+    static func arcadeCommand(_ input: String) -> String? {
+        let text = input.lowercased().split(whereSeparator: { $0.isWhitespace }).joined(separator: " ")
+            .trimmingCharacters(in: CharacterSet(charactersIn: ".!?"))
+        if ["åbn arkaden", "åbn arkade", "vis mine spil", "vis mit spilbibliotek"].contains(text) { return "library" }
+        if ["start mit seneste spil", "fortsæt mit seneste spil", "spil mit sidste spil", "fortsæt mit sidste spil"].contains(text) { return "resume" }
+        if ["vis mine spilfavoritter", "vis mine yndlingsspil", "vis mine favoritter i arkaden"].contains(text) { return "favorites" }
+        for console in ["game boy", "game boy color", "game boy advance", "nes", "snes", "super nintendo", "n64", "nintendo 64", "ds", "nintendo ds", "gb", "gba", "gbc"] {
+            if ["vis mine " + console + "-favoritter", "vis mine " + console + " favoritter"].contains(text) { return console }
         }
-        var isHandoff: Bool { [.song, .images, .browser, .workspace].contains(self) }
-        var changesFiles: Bool { self == .saveNote || self == .script }
-        var isLocalWorkspace: Bool {
-            switch self {
-            case .listFiles, .readFile, .readFiles, .saveNote: true
-            default: false
-            }
-        }
+        return nil
     }
 
     static func discover(_ query: String, kind: AssistantWorkingContext.Kind?, workspace: Bool,
                          actions: Set<ID>, web: Bool, automaticWorkspaceReads: Bool = false) -> [ID] {
+        if AgentToolDiscovery.asksAboutToolsOnly(query) { return [.findTools] }
+        return descriptions(matching: query, kind: kind, workspace: workspace, actions: actions,
+                            web: web, automaticWorkspaceReads: automaticWorkspaceReads)
+    }
+
+    static func descriptions(matching query: String, kind: AssistantWorkingContext.Kind?, workspace: Bool,
+                             actions: Set<ID>, web: Bool, automaticWorkspaceReads: Bool) -> [ID] {
         let text = query.lowercased()
         var tools: [ID] = [.findTools, .context, .capabilities]
         let mentionsWorkspace = ["fil", "dokument", "note", "arbejdsrum", "gem", "genvej", "værktøj", "file",
@@ -65,6 +42,7 @@ enum AssistantToolCatalog {
         if workspace && AssistantScriptRequest.authorized(query) && AssistantWorkspaceToolInput.allowsNoteWrite(query) {
             tools.append(.script)
         }
+        if arcadeCommand(query) != nil { tools.append(.arcade) }
         if kind == .song || ["sang", "musik", "remix", "melodi", "song", "music", "job", "færdig"].contains(where: text.contains) { tools += [.song, .startSong, .jobStatus, .audioAnalysis] }
         if kind == .image || ["billed", "foto", "tegn", "photo", "image"].contains(where: text.contains) { tools += [.images] }
         if kind == .image || kind == .clip { tools += [.visualReview] }
@@ -76,6 +54,13 @@ enum AssistantToolCatalog {
         if web { tools += [.web] }
         var seen = Set<ID>()
         return tools.filter { (!$0.isHandoff || actions.contains($0)) && seen.insert($0).inserted }
+    }
+
+    // Help may return information about an action, but can never grant it.
+    // New read-only suggestions must still pass the owner's current permissions.
+    static func suggestedAccess(_ suggestions: [ID], original: String, offered: Set<ID>) -> Set<ID> {
+        guard !AgentToolDiscovery.asksAboutToolsOnly(original) else { return [] }
+        return Set(suggestions.filter { offered.contains($0) || (!$0.spec.changesData && !$0.isHandoff) })
     }
 
     static func instructions(_ tools: [ID], budget: AssistantToolLoop.Budget = .standard) -> String {
@@ -108,7 +93,7 @@ struct AssistantToolGate {
             guard !input.contains("@"), !input.contains(":\\"), !input.contains("sk-"),
                   PublicLookupEvidence.queryUsesOnlyRequestTerms(input, request: original) else { return .needsPublicSearch }
         }
-        let key = id.rawValue + (id.changesFiles || id == .startSong || id == .watchCreate ? "" : "\0" + input)
+        let key = id.rawValue + (id.spec.changesData ? "" : "\0" + input)
         guard !seen.contains(key) else { return .duplicate }
         guard count < budget.rawValue,
               count < AssistantToolLoop.Budget.standard.rawValue || id.isLocalWorkspace else { return .limit }

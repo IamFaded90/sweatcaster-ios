@@ -69,6 +69,7 @@ struct ExistingMusicProvider: MusicCatalogProvider {
         guard let end, let data = String(html[start..<end]).data(using: .utf8) else { throw Failure.badResponse }
         let value = try JSONSerialization.jsonObject(with: data)
         var result: [MusicTrack] = [], seen = Set<String>()
+        var explicitEmpty = false
         func label(_ value: Any?) -> String {
             guard let item = value as? [String: Any] else { return "" }
             if let text = item["simpleText"] as? String { return text }
@@ -76,6 +77,10 @@ struct ExistingMusicProvider: MusicCatalogProvider {
         }
         func visit(_ value: Any, depth: Int) {
             guard depth < 50, result.count < 40 else { return }
+            if let renderer = (value as? [String: Any])?["messageRenderer"] as? [String: Any] {
+                let text = label(renderer["text"]).lowercased()
+                if text.hasPrefix("ingen resultater") || text.hasPrefix("no results found") { explicitEmpty = true }
+            }
             if let item = value as? [String: Any] {
                 if let video = item["videoRenderer"] as? [String: Any],
                    let id = video["videoId"] as? String, id.range(of: #"^[A-Za-z0-9_-]{11}$"#, options: .regularExpression) != nil,
@@ -98,7 +103,7 @@ struct ExistingMusicProvider: MusicCatalogProvider {
             } else if let items = value as? [Any] { items.forEach { visit($0, depth: depth + 1) } }
         }
         visit(value, depth: 0)
-        if result.isEmpty && html.contains("\"videoRenderer\"") { throw Failure.badResponse }
+        if result.isEmpty && (!explicitEmpty || html.contains("\"videoRenderer\"")) { throw Failure.badResponse }
         return result
     }
 

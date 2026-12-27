@@ -169,6 +169,58 @@ def test_timeout_retires_only_this_pairs_inputs_and_preview(monkeypatch, tmp_pat
         ("queue", [prompt]), ("history", [prompt])]
 
 
+def test_storyboard_opt_in_auth_order_restart_and_removal(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    register = lumi.register_lumi
+    monkeypatch.setattr(lumi, "register_lumi", lambda app, _, check:
+                        register(app, SimpleNamespace(output_root=tmp_path), check))
+    client, base, auth = _paired_lumi_client()
+    route = base + "/storyboard"
+    a, b, private = [str(uuid4()) for _ in range(3)]
+    def job(prompt, private=False):
+        return {"private": private, "story_prompt": prompt, "status": "ready", "data": b"0000ftyp" + prompt.encode()}
+    monkeypatch.setattr(lumi, "_video_jobs", {a: job("first"), b: job("second"), private: job("hidden", True)})
+    assert client.get(route).status_code == 401
+    assert client.get(route, headers=auth).json() == {"clips": []}
+    assert client.put(route + "/" + private, headers=auth).status_code == 404
+    assert client.put(route + "/" + a).status_code == 401
+    for uid in (a, b, a):
+        assert client.put(route + "/" + uid, headers=auth).json() == {"ok": True}
+    lumi._video_jobs.clear()
+    client, _, _ = _paired_lumi_client()
+    assert client.get(route, headers=auth).json()["clips"] == [{"id": a, "prompt": "first"}, {"id": b, "prompt": "second"}]
+    assert client.get(route + "/" + a + "/file").status_code == 401
+    assert client.get(route + "/" + a + "/file", headers=auth).content == b"0000ftypfirst"
+    assert client.put(route + "/" + a + "/remove").status_code == 401
+    assert client.put(route + "/" + a + "/remove", headers=auth).json()["ok"]
+    assert client.get(route + "/" + a + "/file", headers=auth).status_code == 404
+    assert client.get(route, headers=auth).json()["clips"] == [{"id": b, "prompt": "second"}]
+
+
+def test_public_continue_requires_pairing_public_ready_parent_and_preserves_engine(monkeypatch):
+    client, base, auth = _paired_lumi_client()
+    private, public = str(uuid4()), str(uuid4())
+    executor = Mock()
+    monkeypatch.setattr(lumi, "_video_executor", executor)
+    monkeypatch.setattr(lumi, "_video_jobs", {
+        private: {"private": True, "status": "ready", "data": b"private"},
+        public: {"private": False, "status": "ready", "data": b"public", "engine": "quality"},
+    })
+    path = base + "/video-continue"
+    payload = {"prompt": "continue walking", "previous": public}
+    assert client.post(path, json=payload).status_code == 401
+    assert client.post(path, headers=auth, json=payload | {"previous": private}).status_code == 404
+    assert client.post(path, headers=auth, json=payload | {"previous": str(uuid4())}).status_code == 404
+    executor.submit.assert_not_called()
+    response = client.post(path, headers=auth, json=payload)
+    assert response.status_code == 200
+    assert lumi._video_jobs[response.json()["id"]]["private"] is False
+    assert executor.submit.call_args.args[-2:] == (False, b"public")
+    assert executor.submit.call_args.kwargs == {"engine": "quality"}
+    assert lumi._video_jobs[private]["data"] == b"private"
+    assert client.post(path, headers=auth, json=payload).status_code == 409
+
+
 def test_only_ready_private_jobs_can_be_extended(monkeypatch):
     client, base, auth = _paired_lumi_client()
     original, public = str(uuid4()), str(uuid4())
@@ -211,3 +263,44 @@ def test_extension_preserves_original_frames_and_starts_from_its_final_frame(tmp
     frames = lambda clip, start, count: ffmpeg("-ss", start, "-i", clip, "-frames:v", count, "-f", "rawvideo", "-pix_fmt", "rgb24", "pipe:1")
     assert frames("joined.mp4", "0", "10") == frames("one.mp4", "0", "10")
     assert frames("joined.mp4", "1", "10") == frames("two.mp4", "0", "10")
+
+
+def test_private_upload_receipt_requires_a_visible_reference(tmp_path, monkeypatch):
+    monkeypatch.setenv("FADEDAI_COMFY_TEMP_DIR", str(tmp_path))
+    client = Mock()
+
+    def post(url, **options):
+        assert url.endswith("/upload/image")
+        reply = Mock()
+        reply.json.return_value = {"type": "temp", "name": options["files"]["image"][0]}
+        return reply
+
+    client.post.side_effect = post
+    with pytest.raises(ApiError):
+        lumi.image("test", reference=reference("red"), private=True, client=client, engine="flux2")
+    assert client.post.call_count == 1
+
+
+@pytest.mark.parametrize("blocked", ["permission", "silent"])
+def test_verify_cleanup_even_when_unlink_returns_success(tmp_path, monkeypatch, blocked):
+    from pathlib import Path
+    monkeypatch.setenv("FADEDAI_COMFY_TEMP_DIR", str(tmp_path))
+    files = [tmp_path / ("fadedai-private-" + uuid4().hex + ".png") for _ in range(2)]
+    for file in files:
+        file.write_bytes(b"temp")
+    original = Path.unlink
+
+    def unlink(path, *args, **kwargs):
+        if path == files[0]:
+            if blocked == "permission":
+                raise PermissionError
+            return
+        return original(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "unlink", unlink)
+    with pytest.raises(ApiError):
+        lumi._remove_private_image_files([file.name for file in files])
+    assert files[0].exists() and not files[1].exists()
+    monkeypatch.setattr(Path, "unlink", original)
+    lumi._remove_private_image_files([file.name for file in files])
+    assert not list(tmp_path.iterdir())

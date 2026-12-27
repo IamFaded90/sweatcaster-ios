@@ -26,7 +26,7 @@ extension CastAppModel {
     }
 
     var canControlConfirmedPlayback: Bool {
-        guard castFeedback == nil, !canRetryCast, !needsStatusCheck,
+        guard !castInBackground, returnConfirmed, castFeedback == nil, !canRetryCast, !needsStatusCheck,
               let media = GCKCastContext.sharedInstance().sessionManager.currentCastSession?.remoteMediaClient?.mediaStatus
         else { return false }
         return media.playerState == .playing || media.playerState == .paused
@@ -59,6 +59,7 @@ extension CastAppModel {
     func togglePlayback() {
         guard canControlConfirmedPlayback,
               let client = GCKCastContext.sharedInstance().sessionManager.currentCastSession?.remoteMediaClient else { return }
+        invalidateTVRead()
         if isPlaying {
             savePlaybackProgress(force: true)
             _ = client.pause()
@@ -68,6 +69,7 @@ extension CastAppModel {
         refreshRemote()
     }
     func stopPlayback() {
+        guard returnConfirmed else { return }
         cancelCastRecovery()
         savePlaybackProgress(force: true)
         _ = GCKCastContext.sharedInstance().sessionManager.currentCastSession?.remoteMediaClient?.stop()
@@ -76,10 +78,18 @@ extension CastAppModel {
     func seek(to value: Double) {
         guard canControlConfirmedPlayback, value.isFinite, value >= 0 else { return }
         let target = playbackDuration > 0 ? min(value, playbackDuration) : value
-        _ = GCKCastContext.sharedInstance().sessionManager.currentCastSession?.remoteMediaClient?.seek(toTimeInterval: target)
+        guard let client = GCKCastContext.sharedInstance().sessionManager.currentCastSession?.remoteMediaClient else { return }
+        invalidateTVRead()
+        CastLibraryBridge.requestedSeek(to: target)
+        _ = client.seek(toTimeInterval: target)
     }
-    func setVolume(_ value: Double) { _ = GCKCastContext.sharedInstance().sessionManager.currentCastSession?.setDeviceVolume(Float(value)); receiverVolume = value }
+    func setVolume(_ value: Double) {
+        guard returnConfirmed else { return }
+        _ = GCKCastContext.sharedInstance().sessionManager.currentCastSession?.setDeviceVolume(Float(value))
+        receiverVolume = value
+    }
     func toggleSubtitles() {
+        guard returnConfirmed else { return }
         guard let client = GCKCastContext.sharedInstance().sessionManager.currentCastSession?.remoteMediaClient,
               let media = client.mediaStatus,
               let tracks = media.mediaInformation?.mediaTracks else {
@@ -130,6 +140,7 @@ extension CastAppModel {
 
     /// Replaces only the active text track; active audio track IDs are preserved.
     func selectTextTrack(id: Int?) {
+        guard returnConfirmed else { return }
         guard let client = GCKCastContext.sharedInstance().sessionManager.currentCastSession?.remoteMediaClient,
               let media = client.mediaStatus,
               let tracks = media.mediaInformation?.mediaTracks else {
@@ -149,6 +160,7 @@ extension CastAppModel {
 
     /// Replaces only the active audio track; active text track IDs are preserved.
     func selectAudioTrack(id: Int) {
+        guard returnConfirmed else { return }
         guard let client = GCKCastContext.sharedInstance().sessionManager.currentCastSession?.remoteMediaClient,
               let media = client.mediaStatus,
               let tracks = media.mediaInformation?.mediaTracks else {
@@ -167,17 +179,20 @@ extension CastAppModel {
     }
 
     var hasActiveMedia: Bool {
+        if observingReturn && !returnConfirmed { return false }
         guard hasSession else { return false }
         let state = GCKCastContext.sharedInstance().sessionManager.currentCastSession?.remoteMediaClient?.mediaStatus?.playerState
         return state == .playing || state == .paused || state == .buffering || castFeedback != nil
     }
 
     var connectionTitle: String {
+        if observingReturn && !returnConfirmed { return "Tjek TV" }
         if !hasSession { return "Forbind til TV" }
         return hasActiveMedia ? (isPlaying ? "Afspiller på TV" : "Forbundet til afspilleren") : "TV forbundet"
     }
 
     var playbackMessage: String {
+        if observingReturn && !returnConfirmed { return castFeedback ?? status }
         if let feedback = castFeedback { return feedback }
         if canRetryCast {
             if needsStatusCheck { return "Forbindelsen er usikker. Tjek TV’et uden at starte filmen igen." }
@@ -193,6 +208,7 @@ extension CastAppModel {
     }
 
     func toggleMute() {
+        guard returnConfirmed else { return }
         guard let session = GCKCastContext.sharedInstance().sessionManager.currentCastSession else { return }
         _ = session.setDeviceMuted(!receiverMuted)
         receiverMuted.toggle()
@@ -216,6 +232,7 @@ extension CastAppModel {
     }
 
     func endSession() {
+        guard returnConfirmed else { return }
         cancelCastRecovery()
         savePlaybackProgress(force: true)
         GCKCastContext.sharedInstance().sessionManager.endSession()

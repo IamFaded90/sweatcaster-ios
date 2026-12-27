@@ -7,6 +7,24 @@ import PhoneAgentCore
 @MainActor enum PhoneServiceAccess {
     private static var temporary = [AgentReadGrant]()
     static let statusSource = "iPhone · Gmail-adgang"
+    static let helpSource = "iPhone · Funktioner"
+
+    /// Both chat screens answer these locally, without reading user data.
+    static func localHelp(_ text: String, owner: UUID, includeAccountStatus: Bool) -> (source: String, reply: String)? {
+        if AgentToolDiscovery.asksAboutCalendarTools(text) {
+            guard PhoneAgentToolAccess.allowed("calendar_list", owner: owner) else {
+                return (helpSource, "Kalender er slået fra for denne AI. Jeg har ikke åbnet din kalender.")
+            }
+            let create = PhoneAgentToolAccess.allowed("calendar_create", owner: owner)
+            return (helpSource, "Med din tilladelse kan jeg vise dagens aftaler eller tjekke en bestemt dag." +
+                (create ? " Jeg kan også foreslå en ny aftale, som du godkender, før den gemmes." : "") +
+                " Jeg har ikke åbnet din kalender.")
+        }
+        guard includeAccountStatus else { return nil }
+        if ChatRequestPolicy.asksAboutWeb(text) { return (helpSource, AgentInternetTools.webStatus(owner: owner)) }
+        if AgentMailEvidence.asksForAccessStatus(text) { return (statusSource, gmailStatus(owner: owner)) }
+        return nil
+    }
 
     /// A snapshot of local configuration for this owner only. No account IDs,
     /// provider checks, mail reads, grants or resumption of a pending task.

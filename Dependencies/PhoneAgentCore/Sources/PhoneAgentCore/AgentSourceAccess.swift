@@ -133,8 +133,8 @@ public enum AgentSourceAccess {
         var page: Int? = nil
         var location: String? = nil
     }
-    public static let listSpec = AgentToolSpec("workspace_list", "Find filer i denne AIs arbejdsrum. Input er søgeord eller tom tekst. Hvert fil-ID kan åbnes med workspace_read.", textFields: ["query","search"], allowsEmptyQuery:true)
-    public static let readSpec = AgentToolSpec("workspace_read", "Åbn en arbejdsrumsfil fra workspace_list. input: ét præcist fil-ID som tekst.", inputSources: ["workspace_list"])
+    public static let listSpec = AgentToolSpec("workspace_list", "Vis en liste over filer i arbejdsrummet. Input: søgeord eller tom tekst. Giver id'er til workspace_read.", textFields: ["query","search"], allowsEmptyQuery:true)
+    public static let readSpec = AgentToolSpec("workspace_read", "Læs en fil i arbejdsrummet. Input: fil-id fra workspace_list. Sammenlign op til tre valgte filer med komma mellem deres id'er.", inputSources: ["workspace_list"])
     public static let sourceSpec = AgentToolSpec("source_read", "Læs materiale delt direkte med opgaven. Input er ét tegnindeks som tekst, fx \"0\" for starten. En fil fra workspace_list læses med workspace_read.")
 
     public static func fileEntry(id: UUID, name: String) -> String {

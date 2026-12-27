@@ -73,7 +73,7 @@ public typealias CastFilmAdvisor = @MainActor (@escaping @MainActor (FilmPlaybac
         NavigationStack {
             VStack(spacing: 0) {
                 FadedMediaPicker("Vis i Film", selection: $model.selectedTab,
-                                 values: [.home, .browser, .videos, .remote]) { page in
+                                 values: [.home, .browser, .videos, .remote], icons: [.browser: FadedActionSymbol.browser]) { page in
                     switch page {
                     case .home: return "Overblik"
                     case .browser: return "Browser"
@@ -85,7 +85,13 @@ public typealias CastFilmAdvisor = @MainActor (@escaping @MainActor (FilmPlaybac
                 FilmLaunchPanel(launch: model.filmLaunch)
                 selectedPage
             }
-            .background { if isVisible { FilmBackground() } }
+            .background {
+                if isVisible {
+                    FilmCanvas(palette: palette, normal: look.normal,
+                               allowsMotion: model.selectedTab == .home && !model.hasActiveMedia &&
+                                   !showSettings && !showLibrary && !showAdvisor)
+                }
+            }
             .navigationTitle("Film").navigationBarTitleDisplayMode(.inline)
             .navigationBarBackButtonHidden(true)
             .toolbarBackground(.hidden, for: .navigationBar)
@@ -118,8 +124,8 @@ public typealias CastFilmAdvisor = @MainActor (@escaping @MainActor (FilmPlaybac
         .onChange(of: model.selectedTab, initial: true) {
             if model.selectedTab == .browser { browserOpened = true }
         }
-        .onReceive(timer) { _ in
-            if phase == .active { model.refreshRemote() }
+        .onReceive(timer) { tick in
+            if phase == .active { model.refreshRemote(tick: tick) }
         }
         .onChange(of: phase) { _, value in
             if value == .inactive, !model.castInBackground { model.prepareForScreenLock() }
@@ -248,6 +254,7 @@ public typealias CastFilmAdvisor = @MainActor (@escaping @MainActor (FilmPlaybac
                 CastBrowserScreen(model: model, onBack: onBack, isVisible: isSelected,
                                   filmAdvisor: filmAdvisor, filmLibrary: filmLibrary, filmShelf: filmShelf,
                                   filmLibraryDismissed: filmLibraryDismissed)
+                    .fadedWallpaperPaused(!isSelected || playingOnPhone)
                     .opacity(isSelected ? 1 : 0)
                     .animation(nil, value: isSelected)
                     .allowsHitTesting(isSelected)
@@ -263,8 +270,9 @@ public typealias CastFilmAdvisor = @MainActor (@escaping @MainActor (FilmPlaybac
                 }
             }
             .background {
-                if !isSelected && model != nil { background }
+                if !isSelected && model != nil { background.fadedWallpaperPaused(true) }
             }
+            .fadedWallpaperPaused(isSelected || playingOnPhone)
             .opacity(isSelected ? 0 : 1)
             .animation(nil, value: isSelected)
             .allowsHitTesting(!isSelected)
@@ -281,7 +289,7 @@ public typealias CastFilmAdvisor = @MainActor (@escaping @MainActor (FilmPlaybac
                 controller.phoneFilmPrompt = phoneFilmPrompt
                 model = controller
                 if let page = CastLibraryBridge.takePending() { controller.open(.init(title: page.host ?? "Film", url: page.absoluteString)) }
-                if CastLibraryBridge.takeControls() { controller.selectedTab = .remote }
+                if CastLibraryBridge.takeControls(for: controller) { controller.selectedTab = .remote }
                 if let intent = CastLibraryBridge.takePlay() {
                     controller.filmLaunch.begin(intent.request, onSavePage: intent.onSavePage)
                 }
@@ -295,7 +303,7 @@ public typealias CastFilmAdvisor = @MainActor (@escaping @MainActor (FilmPlaybac
             if !isSelected { onOpen() }
         }
         .onReceive(NotificationCenter.default.publisher(for: CastLibraryBridge.controlsRequested)) { _ in
-            if let model, CastLibraryBridge.takeControls() { model.selectedTab = .remote; onOpen() }
+            if let model, CastLibraryBridge.takeControls(for: model) { model.selectedTab = .remote; onOpen() }
         }
         .onReceive(NotificationCenter.default.publisher(for: CastLibraryBridge.playRequested)) { _ in
             if let model, let intent = CastLibraryBridge.takePlay() {
@@ -384,7 +392,7 @@ public typealias CastFilmAdvisor = @MainActor (@escaping @MainActor (FilmPlaybac
                     .frame(width: 44, height: 44)
             }
             .accessibilityLabel(model.canRetryCast ? model.retryPlaybackTitle : pause ? "Sæt afspilning på pause" : "Fortsæt afspilning")
-            .disabled(television && !model.canRetryCast && model.castFeedback != nil)
+            .disabled(television && !model.canRetryCast && !model.canControlConfirmedPlayback)
         }
         .buttonStyle(.plain)
         .font(.subheadline.weight(.semibold))

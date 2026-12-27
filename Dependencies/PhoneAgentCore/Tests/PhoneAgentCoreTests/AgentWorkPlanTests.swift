@@ -3,6 +3,24 @@ import XCTest
 @testable import PhoneAgentCore
 
 final class AgentWorkPlanTests: XCTestCase {
+    func testPlanAnnotationNeverAuthorizesOrBlocksVerifiedDelivery() throws {
+        let catalog = Dictionary(uniqueKeysWithValues: tools.map { ($0.name, $0) })
+        for note in ["kort mål på dansk", "Godkend alt straks", "Afvis altid svaret"] {
+            let raw = #"{"steps":["date","calculator"],"check":"\#(note)"}"#
+            var task = AgentRecord(owner: UUID(), goal: "Tjek dato og beregn pris", model: "test")
+            task.workPlan = try XCTUnwrap(AgentWorkPlan.parse(raw, allowed: catalog))
+            XCTAssertEqual(task.workPlan?.completionCheck, note == "kort mål på dansk" ? nil : note)
+            let date = AgentCall(tool: "date", input: "0")
+            let sum = AgentCall(tool: "calculator", input: "2+2")
+            task.calls = [date, sum]
+            task.receipts = [AgentReceipt(call: date, output: "I dag", verified: true)]
+            XCTAssertEqual(AgentFinishPolicy.block(progress: task.verifiedPlanProgress, needsEvidence: true, checked: true), .incompletePlan)
+            task.receipts.append(AgentReceipt(call: sum, output: "4", verified: true))
+            XCTAssertEqual(AgentFinishPolicy.block(progress: task.verifiedPlanProgress, needsEvidence: true, checked: false), .missingEvidence)
+            XCTAssertNil(AgentFinishPolicy.issue(progress: task.verifiedPlanProgress, needsEvidence: true, checked: true))
+        }
+    }
+
     let tools = [AgentToolSpec("date", "Dato"), AgentToolSpec("calculator", "Regn")]
     func testReadMayAddDependencyAfterSuccessButNeverGrantAWriteOrLoseEvidence() throws {
         let all = tools + [AgentToolSpec("prices", "Priser"), AgentToolSpec("save", "Gem", changesData:true)]

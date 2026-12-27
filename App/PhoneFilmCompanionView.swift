@@ -220,7 +220,7 @@ import SwiftUI
                             Button("Vælg eller hent telefonmodel") { showModels = true }.frame(minHeight: 44)
                             if !transcript.isEmpty {
                                 Button("Ryd filmforløbet", systemImage: "trash", role: .destructive) {
-                                    if let context { PhoneFilmHistory.forget(context.id) }
+                                    if let context { PhoneFilmHistory.forget(context.historyID) }
                                     transcript = ""; answer = ""; sources = []
                                 }.frame(minHeight: 44).disabled(busy || whisper.active)
                             }
@@ -399,7 +399,7 @@ import SwiftUI
     }
 
     private func currentContext() -> PhoneFilmContext? {
-        CastLibraryBridge.nowPlaying.map { .init(id: $0.id, title: $0.title, position: $0.position) }
+        CastLibraryBridge.nowPlaying.map { .init(id: $0.id, title: $0.title, position: $0.position, resumeID: $0.resumeID) }
     }
     private func install() {
         busy = true; notice = nil

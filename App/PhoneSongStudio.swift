@@ -1,4 +1,5 @@
 import AVFAudio
+import UIKit
 import Foundation
 import OfflineSongRuntime
 import SwiftUI
@@ -173,6 +174,35 @@ import MusicWorkbenchRuntime
     private var referenceOperation: Task<Void, Never>?
     private var referenceDownloadID: UUID?
     private var generationID: UUID?
+    private var render: Task<Void, Error>?
+    private var interrupted = false
+    private var saving = false
+    private var active = UIApplication.shared.applicationState == .active
+    private var foregroundWait: CheckedContinuation<Void, Never>?
+    private var saveTime: UIBackgroundTaskIdentifier = .invalid
+
+    private func signalForeground() {
+        let waiting = foregroundWait
+        foregroundWait = nil
+        waiting?.resume()
+    }
+
+    private func endSaveTime() {
+        guard saveTime != .invalid else { return }
+        let id = saveTime
+        saveTime = .invalid
+        UIApplication.shared.endBackgroundTask(id)
+    }
+
+    private func suspendRender() {
+        guard let attempt = generationID else { return }
+        ChatScreenWake.hold(attempt, whileReplying: false)
+        guard !saving, operation?.isCancelled != true else { return }
+        interrupted = true
+        render?.cancel()
+        progress = "På pause. Sangen starter forfra, når du vender tilbage."
+    }
+
     private(set) var generatingSongID: UUID?
     private let journal = URL.applicationSupportDirectory.appending(path: "FadedAI/Songs/local-jobs.json")
     private init() {
@@ -235,7 +265,10 @@ import MusicWorkbenchRuntime
     }
     func cancel() {
         guard busy, !deletingModel else { return }
+        guard !saving else { return }
         operation?.cancel()
+        render?.cancel()
+        signalForeground()
         notice = "Stopper ved næste sikre trin…"
     }
     func refreshReferenceModel() async {
@@ -327,113 +360,157 @@ import MusicWorkbenchRuntime
         }
         busy = true; notice = nil; progress = "Gør klar på iPhone…"
         let attempt = UUID(); generationID = attempt; generatingSongID = draft.id
-        operation = Task {
-            defer { generationID = nil; generatingSongID = nil; progress = ""; busy = false; operation = nil }
-            do {
-                MusicPlayer.shared.pause()
-                await AgentVoiceDownload.releaseSynthesisResources()
-                try Task.checkCancellation()
-                let style = draft.enhancePrompt ? SongPrompt.expanded(draft.promptWithMetadata(), instrumental: draft.instrumental) : draft.promptWithMetadata()
-                let remixFolder = FileManager.default.temporaryDirectory.appendingPathComponent("song-remix-" + attempt.uuidString, isDirectory: true)
-                defer { try? FileManager.default.removeItem(at: remixFolder) }
-                var originalVocal: URL?
-                var remixSource = musicReference
-                if draft.keepsRecordedVocal, let musicReference {
-                    let prepared = try await SongVocalRemix.prepare(musicReference, seconds: draft.seconds, in: remixFolder) { self.progress = $0 }
-                    originalVocal = prepared.vocal; remixSource = prepared.backing
-                }
-                let engineStyle: String
-                if draft.keepsRecordedVocal {
-                    engineStyle = String(style.prefix(1_250)) + ", instrumental accompaniment only, no vocals, preserve the source tempo, key, chord changes and timing"
-                } else if draft.keepsBacking {
-                    engineStyle = String(style.prefix(1_250)) + ", sing the supplied lyrics, follow the instrumental tempo, key and phrasing"
-                } else {
-                    engineStyle = style
-                }
-                let input = PhoneSongInput(id: draft.id, style: engineStyle, lyrics: draft.keepsRecordedVocal ? "" : draft.lyrics,
-                    seconds: draft.seconds, instrumental: draft.instrumental || draft.keepsRecordedVocal,
-                    enhancePrompt: draft.enhancePrompt, language: draft.language,
-                    referenceAudio: draft.mode == .remix ? (styleReference ?? voiceReference) : (voiceReference ?? musicReference),
-                    remixAudio: draft.mode == .remix ? remixSource : nil,
-                    coverStrength: draft.effectiveCoverStrength)
-                let scratch = FileManager.default.temporaryDirectory.appendingPathComponent("song-" + draft.id.uuidString + ".wav")
-                defer { try? FileManager.default.removeItem(at: scratch) }
-                let duration = try await LocalCompute.run(minimumMiB: 3_800, label: "Sang · ACE-Step", prepare: {
-                    self.progress = "Frigiver plads til sangmotoren…"
-                    await AgentVoiceDownload.releaseSynthesisResources()
-                    try await PhoneSongEngine.shared.prepareMemory()
-                }) {
-                    try await PhoneSongEngine.shared.generate(input, models: Self.root, output: scratch) { value in
-                        Task { @MainActor in
-                            guard self.generationID == attempt else { return }
-                            self.progress = value
-                        }
-                    }
-                }
-                try Task.checkCancellation()
-                var finished = scratch
-                var balanceNote: String?
-                if let originalVocal {
-                    progress = "Måler vokal, musik og fælles lydniveau…"
-                    let mixed = remixFolder.appendingPathComponent("finished.wav")
-                    balanceNote = try await SongVocalRemix.mix(vocal: originalVocal, backing: scratch,
-                                                               seconds: draft.seconds, to: mixed)
-                    try Task.checkCancellation()
-                    finished = mixed
-                } else if draft.keepsBacking {
-                    guard let musicReference else { throw WorkbenchError.renderFailed }
-                    let take = try await SongVocalRemix.prepare(scratch, seconds: draft.seconds,
-                        in: remixFolder, generatedVocalOnly: true) { self.progress = $0 }
-                    try Task.checkCancellation()
-                    progress = "Lægger den nye vokal over din egen musik…"
-                    let backing = try await PhoneSongEngine.importReference(musicReference, into: remixFolder,
-                                                                            maximumSeconds: draft.seconds)
-                    let mixed = remixFolder.appendingPathComponent("finished.wav")
-                    balanceNote = try await SongVocalRemix.mix(vocal: take.vocal, backing: backing.url,
-                                                               seconds: draft.seconds, to: mixed, newVocal: true)
-                    try Task.checkCancellation()
-                    finished = mixed
-                }
-                progress = "Kontrollerer lydfil og længde…"
-                let report = try await AssistantMediaCheck.media(at: finished, expectedDuration: draft.seconds)
-                try Task.checkCancellation()
-                let summary = ["Lavet på denne iPhone · \(Int(duration)) sek.", balanceNote,
-                               report.findings.last?.evidence].compactMap { $0 }.joined(separator: "\n")
-                var job = SongJob(id: draft.id, title: draft.title, prompt: style, lyrics: draft.lyrics, favorite: draft.favorite,
-                    mode: draft.mode, seconds: duration, instrumental: draft.instrumental, state: "completed",
-                    notice: summary, created: Date.now.timeIntervalSince1970)
-                job.engineLabel = SongEngineLabel.phone
-                if !draft.instrumental, !draft.lyrics.isEmpty,
-                   AgentWhisper.availableModels(for: draft.language).contains(where: { $0 != .danish }) {
-                    progress = "Finder sangens tidskoder på iPhone…"
-                    job.timedLyrics = try? await AudioJournalNative.songLines(originalVocal ?? finished,
-                        locale: draft.language, duration: duration)
-                    try Task.checkCancellation()
-                    if let size = try? JSONEncoder().encode(job).count, size > 100_000 { job.timedLyrics = nil }
-                }
-                progress = "Gemmer sangen på iPhone…"
-                var track = try SongLibrary().saveFile(finished, job: job)
-                if draft.mode == .remix, let musicReference {
-                    do { try await SongLibrary().preserveRemixOriginal(for: job.id, from: musicReference) }
-                    catch { if !Task.isCancelled { AppDiagnostics.record(error) } }
-                }
-                track.artwork = try? SongCover.save(title: job.title, id: job.id)
-                MusicLibrary.shared.addGenerated(track)
-                songs.removeAll { $0.id == job.id }; songs.insert(job, at: 0)
-                do {
-                    try persist()
-                    notice = job.notice
-                } catch {
-                    notice = "Sangen er gemt, men sanglisten kunne ikke gemmes. Prøv igen senere."
-                }
-                progress = ""
-            } catch is CancellationError { notice = "Forsøget blev stoppet. Kladden og dine færdige sange er bevaret." }
-            catch {
-                AppDiagnostics.record(error)
-                notice = Self.failureMessage(error)
+        operation = Task { @MainActor in
+            defer {
+                ChatScreenWake.hold(attempt, whileReplying: false)
+                generationID = nil; generatingSongID = nil; progress = ""; busy = false
+                render = nil; operation = nil; saving = false; interrupted = false
             }
+            // MLX cannot submit GPU work while suspended. Keep the original inputs
+            // in memory and restart only this local render, never a PC submission.
+            while !Task.isCancelled {
+                if !active {
+                    progress = "På pause. Sangen starter forfra, når du vender tilbage."
+                    await withCheckedContinuation { foregroundWait = $0 }
+                }
+                guard !Task.isCancelled else { break }
+                guard active else { continue }
+                interrupted = false
+                ChatScreenWake.hold(attempt, whileReplying: true)
+                let worker = Task<Void, Error> { @MainActor in
+                    try Task.checkCancellation()
+                    try await self.renderSong(draft, attempt: attempt, musicReference: musicReference,
+                                              voiceReference: voiceReference, styleReference: styleReference)
+                }
+                render = worker
+                do {
+                    try await worker.value
+                    return
+                } catch {
+                    render = nil
+                    if Task.isCancelled { break }
+                    if interrupted && !saving { continue }
+                    AppDiagnostics.record(error)
+                    notice = Self.failureMessage(error)
+                    return
+                }
+            }
+            notice = "Forsøget blev stoppet. Kladden og dine færdige sange er bevaret."
         }
     }
+
+    private func renderSong(_ draft: SongDraft, attempt: UUID, musicReference: URL?,
+                            voiceReference: URL?, styleReference: URL?) async throws {
+        MusicPlayer.shared.pause()
+        await AgentVoiceDownload.releaseSynthesisResources()
+        try Task.checkCancellation()
+        let style = draft.enhancePrompt ? SongPrompt.expanded(draft.promptWithMetadata(), instrumental: draft.instrumental) : draft.promptWithMetadata()
+        let remixFolder = FileManager.default.temporaryDirectory.appendingPathComponent("song-remix-" + attempt.uuidString, isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: remixFolder) }
+        var originalVocal: URL?
+        var remixSource = musicReference
+        if draft.keepsRecordedVocal, let musicReference {
+            let prepared = try await SongVocalRemix.prepare(musicReference, seconds: draft.seconds, in: remixFolder) { self.progress = $0 }
+            originalVocal = prepared.vocal; remixSource = prepared.backing
+        }
+        let engineStyle: String
+        if draft.keepsRecordedVocal {
+            engineStyle = String(style.prefix(1_250)) + ", instrumental accompaniment only, no vocals, preserve the source tempo, key, chord changes and timing"
+        } else if draft.keepsBacking {
+            engineStyle = String(style.prefix(1_250)) + ", sing the supplied lyrics, follow the instrumental tempo, key and phrasing"
+        } else {
+            engineStyle = style
+        }
+        let input = PhoneSongInput(id: draft.id, style: engineStyle, lyrics: draft.keepsRecordedVocal ? "" : draft.lyrics,
+            seconds: draft.seconds, instrumental: draft.instrumental || draft.keepsRecordedVocal,
+            enhancePrompt: draft.enhancePrompt, language: draft.language,
+            referenceAudio: draft.mode == .remix ? (styleReference ?? voiceReference) : (voiceReference ?? musicReference),
+            remixAudio: draft.mode == .remix ? remixSource : nil,
+            coverStrength: draft.effectiveCoverStrength)
+        let scratch = FileManager.default.temporaryDirectory.appendingPathComponent("song-" + draft.id.uuidString + ".wav")
+        defer { try? FileManager.default.removeItem(at: scratch) }
+        let duration = try await LocalCompute.run(minimumMiB: 3_800, label: "Sang · ACE-Step", prepare: {
+            self.progress = "Frigiver plads til sangmotoren…"
+            await AgentVoiceDownload.releaseSynthesisResources()
+            try await PhoneSongEngine.shared.prepareMemory()
+        }) {
+            try await PhoneSongEngine.shared.generate(input, models: Self.root, output: scratch) { value in
+                Task { @MainActor in
+                    guard self.generationID == attempt, !self.interrupted, !self.saving else { return }
+                    self.progress = value
+                }
+            }
+        }
+        try Task.checkCancellation()
+        var finished = scratch
+        var balanceNote: String?
+        if let originalVocal {
+            progress = "Måler vokal, musik og fælles lydniveau…"
+            let mixed = remixFolder.appendingPathComponent("finished.wav")
+            balanceNote = try await SongVocalRemix.mix(vocal: originalVocal, backing: scratch,
+                                                       seconds: draft.seconds, to: mixed)
+            try Task.checkCancellation()
+            finished = mixed
+        } else if draft.keepsBacking {
+            guard let musicReference else { throw WorkbenchError.renderFailed }
+            let take = try await SongVocalRemix.prepare(scratch, seconds: draft.seconds,
+                in: remixFolder, generatedVocalOnly: true) { self.progress = $0 }
+            try Task.checkCancellation()
+            progress = "Lægger den nye vokal over din egen musik…"
+            let backing = try await PhoneSongEngine.importReference(musicReference, into: remixFolder,
+                                                                    maximumSeconds: draft.seconds)
+            let mixed = remixFolder.appendingPathComponent("finished.wav")
+            balanceNote = try await SongVocalRemix.mix(vocal: take.vocal, backing: backing.url,
+                                                       seconds: draft.seconds, to: mixed, newVocal: true)
+            try Task.checkCancellation()
+            finished = mixed
+        }
+        progress = "Kontrollerer lydfil og længde…"
+        let report = try await AssistantMediaCheck.media(at: finished, expectedDuration: draft.seconds)
+        try Task.checkCancellation()
+        let summary = ["Lavet på denne iPhone · \(Int(duration)) sek.", balanceNote,
+                       report.findings.last?.evidence].compactMap { $0 }.joined(separator: "\n")
+        var job = SongJob(id: draft.id, title: draft.title, prompt: style, lyrics: draft.lyrics, favorite: draft.favorite,
+            mode: draft.mode, seconds: duration, instrumental: draft.instrumental, state: "completed",
+            notice: summary, created: Date.now.timeIntervalSince1970)
+        job.engineLabel = SongEngineLabel.phone
+        if !draft.instrumental, !draft.lyrics.isEmpty,
+           AgentWhisper.availableModels(for: draft.language).contains(where: { $0 != .danish }) {
+            progress = "Finder sangens tidskoder på iPhone…"
+            job.timedLyrics = try? await AudioJournalNative.songLines(originalVocal ?? finished,
+                locale: draft.language, duration: duration)
+            try Task.checkCancellation()
+            if let size = try? JSONEncoder().encode(job).count, size > 100_000 { job.timedLyrics = nil }
+        }
+        // No retry is allowed once a file may have been committed.
+        try Task.checkCancellation()
+        saving = true
+        saveTime = UIApplication.shared.beginBackgroundTask(withName: "Gem sang") { [weak self] in
+            Task { @MainActor in
+                guard let self, self.generationID == attempt else { return }
+                self.endSaveTime()
+            }
+        }
+        defer { endSaveTime() }
+        progress = "Gemmer sangen på iPhone…"
+        var track = try SongLibrary().saveFile(finished, job: job)
+        if draft.mode == .remix, let musicReference {
+            do { try await SongLibrary().preserveRemixOriginal(for: job.id, from: musicReference) }
+            catch { if !Task.isCancelled { AppDiagnostics.record(error) } }
+        }
+        track.artwork = try? SongCover.save(title: job.title, id: job.id)
+        MusicLibrary.shared.addGenerated(track)
+        songs.removeAll { $0.id == job.id }; songs.insert(job, at: 0)
+        do {
+            try persist()
+            notice = job.notice
+        } catch {
+            notice = "Sangen er gemt, men sanglisten kunne ikke gemmes. Prøv igen senere."
+        }
+        await JobNotifications.shared.completed(kind: "song", server: "phone",
+            id: job.id.uuidString, title: "Din sang er klar på iPhone")
+    }
+
     /// A local audio failure must never suggest that a remote chat job exists.
     static func failureMessage(_ error: Error) -> String {
         if let local = error as? LocalComputeError {
@@ -469,19 +546,17 @@ import MusicWorkbenchRuntime
         try JSONEncoder().encode(songs).write(to: journal, options: [.atomic, .completeFileProtection])
     }
     static func changePhase(_ phase: ScenePhase) {
-        switch phase {
-        case .active:
+        shared.active = phase == .active
+        if phase == .active {
             PhoneSongEngine.resume()
-        case .inactive:
+            shared.signalForeground()
+        } else {
             PhoneSongEngine.suspend()
-            if shared.generationID != nil { shared.cancel() }
-        case .background:
-            PhoneSongEngine.suspend()
-            shared.cancel()
-            shared.cancelReferenceModel()
-        @unknown default:
-            PhoneSongEngine.suspend()
-            if shared.generationID != nil { shared.cancel() }
+            shared.suspendRender()
+            if phase == .background {
+                if shared.generationID == nil { shared.cancel() }
+                shared.cancelReferenceModel()
+            }
         }
     }
 }

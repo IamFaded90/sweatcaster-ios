@@ -32,7 +32,7 @@ enum SavedVideoLabel {
 /// scannes som hidtil; GamingClips-poster bærer deres GamingClip, så
 /// afspilning, duplikering og fortsættelse kan bruge klippets egne data.
 enum SavedVideoSource {
-    case saved, phone, veo, gamingClip
+    case saved, phone, veo, gamingClip, lumi
 
     var title: String {
         switch self {
@@ -40,6 +40,7 @@ enum SavedVideoSource {
         case .phone: "iPhone-video"
         case .veo: "Veo-video"
         case .gamingClip: "Spilklip"
+        case .lumi: "Lumi"
         }
     }
 }
@@ -48,6 +49,7 @@ struct SavedVideoEntry: Identifiable {
     let file: URL
     let source: SavedVideoSource
     let clip: GamingClip?
+    var lumiPrompt: String? = nil
 
     var id: String { source.title + ":" + (clip?.id.uuidString ?? file.standardizedFileURL.path) }
 }
@@ -59,7 +61,8 @@ struct SavedVideoContinue: Identifiable {
     enum Kind {
         case veo(prompt: String, model: String)
         case pc(prompt: String)
-        case phone(prompt: String)
+        case phone(prompt: String, recipe: PhoneVideoStudio.ResultContext)
+        case lumi(prompt: String)
         case gamingClip(GamingClip)
     }
 
@@ -78,7 +81,7 @@ private struct SavedVideoContinueSheet: View {
     init(api: LiveAPI?, continuation: SavedVideoContinue) {
         self.api = api
         self.continuation = continuation
-        if case .phone(let prompt) = continuation.kind {
+        if case .phone(let prompt, _) = continuation.kind {
             _phonePrompt = State(initialValue: prompt)
         } else {
             _phonePrompt = State(initialValue: "")
@@ -101,9 +104,14 @@ private struct SavedVideoContinueSheet: View {
                         ToolbarItem(placement: .cancellationAction) { Button("Luk") { dismiss() } }
                     }
             }
-        case .phone:
+        case .lumi(let prompt):
             NavigationStack {
-                ScrollView { PhoneVideoPanel(prompt: $phonePrompt).padding(FadedSpacing.edge) }
+                LumiStudio(api: api, initialVideoPrompt: prompt)
+                    .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Luk") { dismiss() } } }
+            }
+        case .phone(_, let recipe):
+            NavigationStack {
+                ScrollView { PhoneVideoPanel(prompt: $phonePrompt, initialRecipe: recipe).padding(FadedSpacing.edge) }
                     .background { FadedBackground() }
                     .navigationTitle("Video på iPhone")
                     .navigationBarTitleDisplayMode(.inline)
@@ -131,6 +139,12 @@ private struct SharedVideoQueueStatusView: View {
     @AppStorage(AppStorageKeys.lumiPendingVideoJob) private var lumiJobID = ""
     @State private var pcJob: PCStudioVideoJob?
     @State private var pcPrompt: String?
+    @State private var displayedPCIDs: Set<String> = []
+    private var needsReceipt: Bool {
+        guard pcPrompt != nil else { return false }
+        guard let job = pcJob else { return true }
+        return !displayedPCIDs.contains(job.id)
+    }
     @State private var lumiJob: LumiVideoJob?
 
     private var veoActive: [VeoCloudJob] {
@@ -143,7 +157,7 @@ private struct SharedVideoQueueStatusView: View {
 
     private var hasContent: Bool {
         phone.busy || phone.result != nil || !veoActive.isEmpty || !chatVideoActive.isEmpty ||
-            pcPrompt != nil || !lumiJobID.isEmpty || montage.working || montage.result != nil
+            needsReceipt || !lumiJobID.isEmpty || montage.working || montage.result != nil
     }
 
     private var lumiTitle: String {
@@ -157,7 +171,8 @@ private struct SharedVideoQueueStatusView: View {
     }
 
     var body: some View {
-        Group {
+        VStack(alignment: .leading) {
+            if let api { PCStudioHistory(api: api, queueOnly: true, visibleIDs: { displayedPCIDs = $0 }) }
             if hasContent {
                 FadedCard(accent: palette.cyan) {
                     VStack(alignment: .leading, spacing: 10) {
@@ -182,7 +197,7 @@ private struct SharedVideoQueueStatusView: View {
                             .font(.subheadline.weight(.semibold))
                         FadedDetailText(record.message)
                     }
-                    if let pcPrompt {
+                    if needsReceipt, let pcPrompt {
                         Label("PC-studio · \(pcJob?.statusTitle ?? "Status ukendt")", systemImage: "desktopcomputer")
                             .font(.subheadline.weight(.semibold))
                         FadedDetailText(pcPrompt)
@@ -882,7 +897,10 @@ extension Home {
     private var savedVideoFolders: [URL] { [videoFolder, PhoneVideoStudio.publicOutput, VeoCloudLibrary.folder] }
 
     private func savedVideoFolder(for file: URL) -> URL? {
-        savedVideoFolders.first { $0.standardizedFileURL.path == file.deletingLastPathComponent().standardizedFileURL.path }
+        if file.deletingLastPathComponent().standardizedFileURL == LumiVideoLibrary.folder.standardizedFileURL {
+            return LumiVideoLibrary.folder
+        }
+        return savedVideoFolders.first { $0.standardizedFileURL.path == file.deletingLastPathComponent().standardizedFileURL.path }
     }
 
     private var visibleSavedVideos: [URL] {
@@ -919,8 +937,9 @@ extension Home {
             $0.pathExtension == "mp4" && (try? LocalFileStore.checkedFileSize($0, maximumBytes: Int.max)) != nil
         }.sorted { $0.lastPathComponent > $1.lastPathComponent }
             .map { SavedVideoEntry(file: $0, source: savedVideoSource(for: $0), clip: nil) }
-        savedVideoEntries = entries
-        savedVideos = entries.map(\.file)
+        let lumi = LumiVideoLibrary.clips().reversed().map { SavedVideoEntry(file: $0.file, source: .lumi, clip: nil, lumiPrompt: $0.prompt) }
+        savedVideoEntries = lumi + entries
+        savedVideos = savedVideoEntries.map(\.file)
         SavedVideoFavorites.removeStaleEntries()
         loadGamingVideoEntries()
     }
@@ -969,11 +988,11 @@ extension Home {
             guard let clip = entry.clip else { return nil }
             return SavedVideoContinue(kind: .gamingClip(clip))
         case .phone:
-            let studio = PhoneVideoStudio.shared
-            guard let result = studio.result,
-                  result.standardizedFileURL.path == entry.file.standardizedFileURL.path,
-                  let prompt = studio.resultPrompt else { return nil }
-            return SavedVideoContinue(kind: .phone(prompt: prompt))
+            guard let recipe = PhoneVideoStudio.recipeFor(entry.file) else { return nil }
+            return SavedVideoContinue(kind: .phone(prompt: recipe.prompt, recipe: recipe))
+        case .lumi:
+            guard let prompt = entry.lumiPrompt, !prompt.isEmpty else { return nil }
+            return SavedVideoContinue(kind: .lumi(prompt: prompt))
         case .saved:
             guard isPCStudioFile(entry.file), let receipt = pcStudioReceipt() else { return nil }
             return SavedVideoContinue(kind: .pc(prompt: receipt.prompt))
@@ -988,6 +1007,17 @@ extension Home {
     private func duplicateSavedVideo(_ entry: SavedVideoEntry) {
         libraryNotice = nil
         switch entry.source {
+        case .lumi:
+            let copy = LumiVideoClip(id: UUID(), prompt: entry.lumiPrompt ?? "", file: entry.file)
+            Task {
+                do {
+                    try await Task.detached(priority: .userInitiated) {
+                        try LumiVideoLibrary.save([copy], privateSession: false)
+                    }.value
+                    libraryNotice = "Kopien er gemt i Lumi."
+                    reloadSavedVideos()
+                } catch { AppDiagnostics.record(error); libraryNotice = "Kopien kunne ikke laves." }
+            }
         case .gamingClip:
             guard let clip = entry.clip else { libraryNotice = "Kopien kunne ikke laves."; return }
             Task {
@@ -1033,6 +1063,10 @@ extension Home {
             try LocalFileStore.copyProtectedFile(from: entry.file, to: folder.appendingPathComponent(name),
                                                  within: folder, maximumBytes: LocalFileStore.maximumVideoBytes)
             libraryNotice = "Kopien er gemt i biblioteket."
+            if entry.source == .phone {
+                do { try PhoneVideoStudio.duplicateRecipe(from: entry.file, to: folder.appendingPathComponent(name)) }
+                catch { AppDiagnostics.record(error); libraryNotice = "Videoen er kopieret uden motorindstillinger." }
+            }
             reloadSavedVideos()
         } catch { AppDiagnostics.record(error); libraryNotice = "Kopien kunne ikke laves." }
     }
@@ -1106,6 +1140,7 @@ extension Home {
     var savedVideoLibrary: some View {
         NavigationStack {
             List {
+                if let api = model.api as? LiveAPI { PCStudioHistory(api: api, queueOnly: false) }
                 if let libraryNotice {
                     Text(libraryNotice).font(.subheadline).foregroundStyle(palette.secondary)
                         .listRowBackground(Color.clear)
@@ -1137,15 +1172,21 @@ extension Home {
                                 DashboardVideoCard(file: file)
                                     .frame(maxWidth: .infinity, minHeight: 44)
                                     .contentShape(Rectangle())
+                                if let prompt = entry.lumiPrompt, !prompt.isEmpty {
+                                    Text(prompt).font(.subheadline).lineLimit(2)
+                                }
                                 Text(entry.source.title).font(.caption).foregroundStyle(palette.secondary)
                             }
                         }
                         SavedVideoFavoriteButton(file: file, title: title) { reloadSavedVideos() }
                         SavedVideoPhotoSaveButton(file: file)
                         Menu {
+                            if entry.source == .lumi {
+                                ShareLink(item: file) { Label("Del video", systemImage: "square.and.arrow.up") }
+                            }
                             Button("Duplikér", systemImage: "square.on.square") { duplicateSavedVideo(entry) }
                             if let continuation = savedVideoContinuation(for: entry) {
-                                Button("Fortsæt…", systemImage: "arrow.right.circle") { savedVideoContinue = continuation }
+                                Button(entry.source == .lumi ? "Genbrug beskrivelse" : "Fortsæt…", systemImage: "arrow.right.circle") { savedVideoContinue = continuation }
                             }
                         } label: {
                             Image(systemName: "ellipsis.circle").frame(width: 44, height: 44)
@@ -1184,7 +1225,13 @@ extension Home {
                     set: { if !$0 { pendingLocalDeletion = nil } }
                 ), presenting: pendingLocalDeletion) { file in
                     Button("Slet fra telefonen", role: .destructive) {
-                        if let entry = savedVideoEntry(for: file), entry.source == .gamingClip, let clip = entry.clip {
+                        if savedVideoEntry(for: file)?.source == .lumi {
+                            do {
+                                try LumiVideoLibrary.remove(file)
+                                SavedVideoFavorites.remove(file)
+                                reloadSavedVideos()
+                            } catch { AppDiagnostics.record(error); localDeletionError = true }
+                        } else if let entry = savedVideoEntry(for: file), entry.source == .gamingClip, let clip = entry.clip {
                             Task {
                                 do {
                                     _ = try await GamingClipStorage.shared.remove(clip.id)
@@ -1196,6 +1243,7 @@ extension Home {
                             do {
                                 guard let folder = savedVideoFolder(for: file) else { throw CocoaError(.fileWriteNoPermission) }
                                 try LocalFileStore(root: folder).delete(file)
+                                if savedVideoEntry(for: file)?.source == .phone { PhoneVideoStudio.forgetRecipe(file) }
                                 SavedVideoFavorites.remove(file)
                                 reloadSavedVideos()
                             }

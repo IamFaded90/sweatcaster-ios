@@ -185,6 +185,21 @@ import PhoneAgentCore
             // Read the latest roster so another agent's edits cannot be overwritten.
             try MigratedAppData.shared.saveBots(bots)
             try behavior.save(bot.id)
+            // Plan 11 Chat (Hold D, H4): tonevalget her er det SAMME
+            // tonevalg som personlighedsstilen — skriv det igennem til
+            // AgentPersonality.Settings, så de to systemer ikke kan
+            // modsige hinanden i prompten. saveBehaviorTone genindlæser
+            // begge lagre frisk og sætter kun tone/stil-felterne;
+            // længde, initiativ, checkWork og fritekst bevares. Fejler
+            // gennemskrivningen alene, er resten allerede gemt — så
+            // meldes det ærligt som advarsel, og arket bliver åbent,
+            // i stedet for en totalfejl, der benægter det gemte.
+            do {
+                try AgentPersonality.saveBehaviorTone(behavior.tone, bot: bot.id)
+            } catch {
+                notice = "Det meste er gemt, men tonen blev ikke skrevet igennem til personlighedsstilen — de to kan nu være uenige. Tryk Gem igen for at rette det."
+                return
+            }
             let defaults = UserDefaults.standard
             defaults.set(source, forKey: "agent-chat.source." + bot.id.uuidString.lowercased())
             defaults.set(phoneModel, forKey: PhoneModels.agentModelKey(bot.id))

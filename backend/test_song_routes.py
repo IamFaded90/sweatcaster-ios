@@ -71,3 +71,82 @@ class SongRoutesTest(unittest.TestCase):
             self.assertEqual(client.put(path, json=body, headers=headers).status_code, 422)
             self.assertEqual(client.get(prefix, headers=headers).json()["jobs"], [])
             self.assertEqual(client.put(prefix + "/jobs/" + str(uuid4()), content=b"not json", headers=headers).status_code, 422)
+
+class SongProfileControlsTests(unittest.TestCase):
+    def test_native_options_and_prompt_only_flash_controls(self):
+        from unittest.mock import patch, MagicMock
+        from sweatcaster import song_routes as routes
+        import os
+        payload = dict(seconds="61", language="da", bpm="118", timeSignature="6/8",
+                       musicalKey="G-dur", vocalStylePrompt="soft")
+        with tempfile.TemporaryDirectory() as folder, patch.dict(os.environ, {
+            "FADEDAI_WANGP": folder, "FADEDAI_WANGP_PYTHON": "python",
+            "FADEDAI_AUDIOCPP": folder
+        }), patch.object(routes.subprocess, "Popen") as start:
+            proc = MagicMock()
+            proc.wait.return_value = 0
+            start.return_value.__enter__.return_value = proc
+            step = "ace_step_v1_5_turbo_lm_1_7b"
+            routes._render(step, "test", "test", Path(folder), options=routes._song_settings(payload, step))
+            spec = json.loads((Path(folder) / "input.json").read_text())
+            self.assertEqual(spec["duration_seconds"], 61)
+            self.assertEqual(spec["custom_settings"], {"bpm": 118, "keyscale": "G major",
+                                                        "timesignature": 6, "language": "da"})
+            routes._render(routes._flash, "test", "test", Path(folder),
+                           options=routes._song_settings(payload, routes._flash))
+            command = start.call_args.args[0]
+            self.assertIn("duration_sec=61", command)
+            self.assertIn("Danish vocals", command[command.index("--text") + 1])
+            self.assertIn("118 BPM", command[command.index("--text") + 1])
+            self.assertIn("mem_saver=true", command)
+            routes._render(step, "test", "", Path(folder),
+                           options=routes._song_settings(dict(instrumental="true", seconds="70"), step))
+            self.assertEqual(json.loads((Path(folder) / "input.json").read_text())["prompt"], "[Instrumental]")
+
+    def test_reject_unsupported_options(self):
+        from sweatcaster import song_routes as routes
+        for bad in [dict(seconds=9), dict(seconds=True), dict(seconds="181"), dict(language="xx"),
+                    dict(timeSignature="7/4"), dict(musicalKey="x"), dict(bpm=241),
+                    dict(bpm=39), dict(voice="unhandled"), dict(instrumental=1)]:
+            with self.subTest(bad=bad), self.assertRaises(ApiError):
+                routes._song_settings(bad, routes._flash)
+
+    def test_wrong_duration_does_not_report_success(self):
+        import wave
+        from unittest.mock import patch
+        from sweatcaster import song_routes as routes
+        def fake(name, prompt, lyrics, out, frames, **kwargs):
+            with wave.open(str(out / "test.wav"), "wb") as stream:
+                stream.setnchannels(1)
+                stream.setsampwidth(2)
+                stream.setframerate(8000)
+                stream.writeframes(bytes(10 * 8000 * 2))
+        with patch.object(routes, "available_profiles", return_value=[routes._flash]), patch.object(routes, "_render", fake):
+            body = dict(model=routes._flash, prompt="test", instrumental=True, seconds=10)
+            self.assertEqual(routes.render_profile(str(uuid4()), body)["seconds"], 10)
+            with self.assertRaises(ApiError) as error:
+                routes.render_profile(str(uuid4()), dict(body, seconds=20))
+            self.assertEqual(error.exception.code, "WRONG_LENGTH")
+
+    def test_cancel_only_active_job(self):
+        import threading
+        from concurrent.futures import ThreadPoolExecutor
+        from unittest.mock import patch
+        from sweatcaster import song_routes as routes
+        ready = threading.Event()
+        key = str(uuid4())
+        def fake(name, prompt, lyrics, out, frames, *, stop, options):
+            ready.set()
+            stop.wait(3)
+        with patch.object(routes, "available_profiles", return_value=[routes._flash]), patch.object(routes, "_render", fake), ThreadPoolExecutor(max_workers=1) as pool:
+            body = dict(model=routes._flash, prompt="test", instrumental=True, seconds=10)
+            result = pool.submit(routes.render_profile, key, body)
+            self.assertTrue(ready.wait(2))
+            with self.assertRaises(ApiError):
+                routes.cancel_profile(str(uuid4()))
+            self.assertEqual(routes.cancel_profile(key), {"cancelled": True})
+            with self.assertRaises(ApiError) as error:
+                result.result(2)
+            self.assertEqual(error.exception.code, "CANCELLED")
+            with self.assertRaises(ApiError):
+                routes.cancel_profile(key)

@@ -15,7 +15,56 @@ import UniformTypeIdentifiers
 @MainActor final class PhoneVideoStudio: ObservableObject {
     /// Persisted context for the latest kept result. `seed` is the value the
     /// engine actually ran with; older files without the key decode as nil.
-    private struct ResultContext: Codable { let filename, prompt: String; let seed: Int64? }
+    struct Settings: Codable, Equatable, Sendable {
+        var seed: Int64?
+        var steps = 24
+        var guidance = 6
+        var portrait = false
+        var compact = false
+        var width: Int { portrait ? short : long }
+        var height: Int { portrait ? long : short }
+        private var long: Int { compact ? 384 : 512 }
+        private var short: Int { compact ? 256 : 320 }
+        func valid(fast: Bool) -> Bool {
+            (8...40).contains(steps) && (1...10).contains(guidance)
+                && (seed.map { $0 > 0 && (fast || $0 <= Int64(UInt32.max)) } ?? true)
+        }
+    }
+    struct ResultContext: Codable {
+        let filename, prompt: String
+        let seed: Int64?
+        var engineID: String?
+        var frames: Int?
+        var settings: Settings?
+    }
+    @Published private(set) var recipe: ResultContext?
+    private static func recipeFile(_ file: URL) -> URL {
+        contextStore.root.appendingPathComponent(file.lastPathComponent + ".json")
+    }
+    static func recipeFor(_ file: URL) -> ResultContext? {
+        guard file.deletingLastPathComponent().standardizedFileURL.path == publicOutput.standardizedFileURL.path,
+              UUID(uuidString: file.deletingPathExtension().lastPathComponent) != nil else { return nil }
+        for url in [recipeFile(file), resultContext] {
+            if let value = try? contextStore.read(ResultContext.self, from: url),
+               value.filename == file.lastPathComponent, case .success = PhoneVideoPrompt.validate(value.prompt) { return value }
+        }
+        return nil
+    }
+    static func duplicateRecipe(from source: URL, to copy: URL) throws {
+        guard let item = recipeFor(source),
+              copy.deletingLastPathComponent().standardizedFileURL.path == publicOutput.standardizedFileURL.path,
+              UUID(uuidString: copy.deletingPathExtension().lastPathComponent) != nil else { return }
+        let clone = ResultContext(filename: copy.lastPathComponent, prompt: item.prompt,
+                                  seed: item.seed, engineID: item.engineID, frames: item.frames, settings: item.settings)
+        try contextStore.write(clone, to: recipeFile(copy))
+    }
+
+    static func forgetRecipe(_ file: URL) {
+        try? contextStore.delete(recipeFile(file))
+        if let latest = try? contextStore.read(ResultContext.self, from: resultContext), latest.filename == file.lastPathComponent {
+            try? contextStore.delete(resultContext)
+        }
+    }
 
     typealias Engine = PhoneVideoModelStorage.Model
     private enum Interruption { case manual, background, memoryPressure, thermalPressure }
@@ -69,10 +118,9 @@ import UniformTypeIdentifiers
             if let values = try? file.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey]),
                values.isRegularFile == true, let size = values.fileSize, size > 0 {
                 result = file
-                if let saved = try? Self.contextStore.read(ResultContext.self, from: Self.resultContext),
-                   saved.filename == name {
+                if let saved = Self.recipeFor(file) {
                     resultPrompt = try? PhoneVideoPrompt.validate(saved.prompt).get()
-                    resultSeed = saved.seed
+                    resultSeed = saved.seed; recipe = saved
                 }
             } else {
                 UserDefaults.standard.removeObject(forKey: Self.lastResultKey)
@@ -223,18 +271,16 @@ import UniformTypeIdentifiers
         }
     }
 
-    func generate(prompt: String, length: PhoneVideoLength, using requested: Engine? = nil,
+    func generate(prompt: String, length: PhoneVideoLength, using requested: Engine? = nil, settings: Settings = Settings(),
                   completion: (@MainActor (URL?) -> Void)? = nil) {
         let selectedEngine = requested ?? engine
-        guard !busy, Self.isInstalled(selectedEngine), case .success(let text) = PhoneVideoPrompt.validate(prompt)
+        guard !busy, settings.valid(fast: selectedEngine == .fastWan), Self.isInstalled(selectedEngine), case .success(let text) = PhoneVideoPrompt.validate(prompt)
         else { completion?(nil); return }
         let id = begin("Venter på ledig RAM til video…")
         // One seed per attempt, chosen here so the exact value the engine
         // runs with can be saved with the result and shown afterwards.
-        // There is deliberately no seed picker: the UI only displays the
-        // seed that was actually used, it cannot set one for a rerun.
-        let usedSeed: Int64 = selectedEngine == .fastWan
-            ? Int64.random(in: 1...Int64.max) : Int64(UInt32.random(in: 1...UInt32.max))
+        let usedSeed: Int64 = settings.seed ?? (selectedEngine == .fastWan
+            ? Int64.random(in: 1...Int64.max) : Int64(UInt32.random(in: 1...UInt32.max)))
         let minimumMiB: UInt64 = selectedEngine == .fastWan ? 6_000 : length.baseWanMinimumMiB
         let label = "Video · \(selectedEngine.title) på iPhone"
         let output = outputDirectory
@@ -288,11 +334,11 @@ import UniformTypeIdentifiers
                     try await withTaskCancellationHandler { try await verification.value } onCancel: { verification.cancel() }
                     // This call owns the entire pipeline lifetime. Only CPU frame
                     // tensors escape it; model/preloader/cache ownership ends here.
-                    let images = try await self.renderFrames(prompt: text, frames: length.rawValue, root: root, operation: id, seed: UInt32(usedSeed))
+                    let images = try await self.renderFrames(prompt: text, frames: length.rawValue, root: root, operation: id, seed: UInt32(usedSeed), settings: settings)
                     try Task.checkCancellation()
                     self.sampleMemory(.exporting)
                     self.status = "Gemmer video på iPhone…"; self.fraction = nil
-                    let export = Task.detached(priority: .userInitiated) { try await PhoneVideoExport.write(images, length: length, root: output) }
+                    let export = Task.detached(priority: .userInitiated) { try await PhoneVideoExport.write(images, length: length, root: output, width: settings.width, height: settings.height) }
                     let exported = try await withTaskCancellationHandler { try await export.value } onCancel: { export.cancel() }
                     // Own the file before LocalCompute performs its final cancellation
                     // check. A stop at this boundary must not leave an orphaned MP4.
@@ -303,12 +349,16 @@ import UniformTypeIdentifiers
                 if !persistResult, let previous = result { try? FileManager.default.removeItem(at: previous) }
                 resultPrompt = text
                 resultSeed = usedSeed
+                let context = ResultContext(filename: url.lastPathComponent, prompt: text, seed: usedSeed,
+                                            engineID: selectedEngine.rawValue, frames: length.rawValue, settings: settings)
+                recipe = context
                 result = url
                 committed = true
                 if persistResult {
                     UserDefaults.standard.set(url.lastPathComponent, forKey: Self.lastResultKey)
                     do {
-                        try Self.contextStore.write(ResultContext(filename: url.lastPathComponent, prompt: text, seed: usedSeed), to: Self.resultContext)
+                        try Self.contextStore.write(context, to: Self.recipeFile(url))
+                        try Self.contextStore.write(context, to: Self.resultContext)
                     } catch { AppDiagnostics.record(error) }
                     // Same completion notification as the clip track (kind
                     // "video"), with a fixed title and no prompt or result
@@ -317,7 +367,7 @@ import UniformTypeIdentifiers
                     Task { await JobNotifications.shared.completed(kind: "video", server: "phone",
                                                                    id: url.lastPathComponent, title: "Din video er klar") }
                 }
-                let dimensions = selectedEngine == .fastWan ? "\(OfflineVideoRuntime.width) × \(OfflineVideoRuntime.height)" : "512 × 320"
+                let dimensions = selectedEngine == .fastWan ? "\(OfflineVideoRuntime.width) × \(OfflineVideoRuntime.height)" : "\(settings.width) × \(settings.height)"
                 status = "Klar · \(length.title) · \(PhoneVideoLength.framesPerSecond) fps · \(dimensions) · uden PC"
             } catch {
                 if Task.isCancelled || error is CancellationError {
@@ -394,6 +444,7 @@ import UniformTypeIdentifiers
                 try Task.checkCancellation()
                 if let previous = result { try? FileManager.default.removeItem(at: previous) }
                 result = ready
+                recipe = nil; resultSeed = nil
                 resultPrompt = text
                 generated = nil
                 status = "Prøve færdig · \(length.frameCount) billeder · 128 × 128 · uden PC"
@@ -432,7 +483,7 @@ import UniformTypeIdentifiers
     /// Fresh environment + zero retained weights cache, inside LocalCompute's
     /// exclusive slot. SDK globals are restored on success, error and cancellation.
     /// Do not keep this pipeline alive during MP4 export.
-    private func renderFrames(prompt: String, frames: Int, root: URL, operation id: UUID, seed: UInt32) async throws -> [MediaGenerationPipeline.Result] {
+    private func renderFrames(prompt: String, frames: Int, root: URL, operation id: UUID, seed: UInt32, settings: Settings) async throws -> [MediaGenerationPipeline.Result] {
         let priorCache = MediaGenerationEnvironment.default.maxTotalWeightsCacheSize
         MediaGenerationEnvironment.default.maxTotalWeightsCacheSize = 0
         defer { MediaGenerationEnvironment.default.maxTotalWeightsCacheSize = priorCache }
@@ -441,12 +492,12 @@ import UniformTypeIdentifiers
         var pipeline = try await MediaGenerationPipeline.fromPretrained(Self.model, backend: .local(directory: root.path))
         LocalCompute.didLoadModel()
         try Task.checkCancellation()
-        pipeline.configuration.width = 512
-        pipeline.configuration.height = 320
+        pipeline.configuration.width = settings.width
+        pipeline.configuration.height = settings.height
         pipeline.configuration.numFrames = frames
         pipeline.configuration.fps = Int(PhoneVideoLength.framesPerSecond)
-        pipeline.configuration.steps = 24
-        pipeline.configuration.guidanceScale = 6
+        pipeline.configuration.steps = settings.steps
+        pipeline.configuration.guidanceScale = .init(settings.guidance)
         pipeline.configuration.shift = 6
         pipeline.configuration.sampler = .dPMPP2MTrailing
         pipeline.configuration.batchSize = 1
@@ -527,7 +578,8 @@ import UniformTypeIdentifiers
     }
 
     private func clearResult() {
-        result = nil; resultPrompt = nil; resultSeed = nil
+        if persistResult, let result { Self.forgetRecipe(result) }
+        result = nil; resultPrompt = nil; resultSeed = nil; recipe = nil
         if persistResult {
             UserDefaults.standard.removeObject(forKey: Self.lastResultKey)
             do { try Self.contextStore.delete(Self.resultContext) }
@@ -600,12 +652,12 @@ private enum PhoneVideoFiles {
     }
 }
 
-private enum PhoneVideoExport {
+enum PhoneVideoExport {
     /// The pinned SDK splits temporal results into one CPU tensor per frame.
     /// Encode each actual frame, never duplicate the first image as a video.
-    static func write(_ frames: [MediaGenerationPipeline.Result], length: PhoneVideoLength, root: URL) async throws -> URL {
+    static func write(_ frames: [MediaGenerationPipeline.Result], length: PhoneVideoLength, root: URL, width: Int = 512, height: Int = 320) async throws -> URL {
         guard frames.count == length.rawValue, let first = frames.first,
-              first.width == 512, first.height == 320,
+              first.width == width, first.height == height,
               frames.allSatisfy({ $0.width == first.width && $0.height == first.height &&
                   $0.tensor.shape.count == 4 && $0.tensor.shape[0] == 1 &&
                   $0.tensor.shape[1] == first.height && $0.tensor.shape[2] == first.width &&
@@ -640,7 +692,7 @@ private enum PhoneVideoExport {
             }
         }
     }
-    private static func write(width: Int, height: Int, frameCount: Int,
+    static func write(width: Int, height: Int, frameCount: Int,
                               frameRate: Int32 = PhoneVideoLength.framesPerSecond,
                               root: URL,
                               acceptsDuration: (Double) -> Bool,
@@ -782,6 +834,49 @@ private enum PhoneVideoExport {
 }
 
 @MainActor struct PhoneVideoPanel: View {
+    @State private var advanced = PhoneVideoStudio.Settings()
+    @State private var seedInput = ""
+    @State private var restored = false
+    private let initialRecipe: PhoneVideoStudio.ResultContext?
+    private var selectedSettings: PhoneVideoStudio.Settings? {
+        var value = advanced
+        let text = seedInput.trimmingCharacters(in: .whitespacesAndNewlines)
+        value.seed = Int64(text)
+        if !text.isEmpty && value.seed == nil { return nil }
+        return value.valid(fast: studio.engine == .fastWan) ? value : nil
+    }
+    private func restore(_ item: PhoneVideoStudio.ResultContext, start: Bool) {
+        guard !studio.busy, let id = item.engineID, let engine = PhoneVideoStudio.Engine(rawValue: id),
+              let frames = item.frames, let length = PhoneVideoLength(rawValue: frames), let seed = item.seed else { return }
+        var config = item.settings ?? .init()
+        config.seed = seed
+        guard config.valid(fast: engine == .fastWan) else { return }
+        studio.selectEngine(engine)
+        guard studio.engine == engine else { return }
+        advanced = config; seedInput = String(seed); studio.length = length
+        prompt = item.prompt
+        if start { studio.generate(prompt: item.prompt, length: length, using: engine, settings: config) }
+    }
+    private var advancedControls: some View {
+        DisclosureGroup("Avanceret") {
+            TextField("Seed · tilfældig", text: $seedInput).keyboardType(.numberPad)
+                .textFieldStyle(.fadedTask)
+            if selectedSettings == nil { Text("Vælg et positivt heltal inden for motorens grænse.").font(.caption) }
+            if studio.engine == .wan {
+                Picker("Format", selection: $advanced.portrait) {
+                    Text("Bred").tag(false); Text("Høj").tag(true)
+                }.pickerStyle(.segmented)
+                Toggle("Kompakt · " + String(advanced.width) + " × " + String(advanced.height), isOn: $advanced.compact)
+                Stepper("Trin · " + String(advanced.steps), value: $advanced.steps, in: 8...40)
+                Stepper("Promptstyrke · " + String(advanced.guidance), value: $advanced.guidance, in: 1...10)
+            } else {
+                Text("FastWan har fast format og faste trin.").font(.caption)
+            }
+        }.disabled(studio.busy)
+        .onAppear {
+            if !restored, let item = initialRecipe { restored = true; restore(item, start: false) }
+        }
+    }
     @Binding var prompt: String
     let privateSession: Bool
     private let pcAvailable: Bool
@@ -801,8 +896,9 @@ private enum PhoneVideoExport {
     @State private var previewRatio: CGFloat = 16.0 / 10.0
     @State private var previewIssue: String?
     @State private var wakeID = UUID()
-    init(prompt: Binding<String>, privateSession: Bool = false, pcAvailable: Bool = false,
+    init(prompt: Binding<String>, initialRecipe: PhoneVideoStudio.ResultContext? = nil, privateSession: Bool = false, pcAvailable: Bool = false,
          pcPhotoModesLocked: Bool = false, openPCPhotoMode: ((Int) -> Void)? = nil) {
+        self.initialRecipe = initialRecipe
         _prompt = prompt; self.privateSession = privateSession
         self.pcAvailable = pcAvailable
         self.pcPhotoModesLocked = pcPhotoModesLocked
@@ -907,6 +1003,11 @@ private enum PhoneVideoExport {
         else { ProgressView("Åbner videoen…") }
         if let seed = studio.resultSeed {
             Text("Seed: \(seed)").font(.caption.monospacedDigit()).foregroundStyle(palette.secondary)
+            if let item = studio.recipe, let raw = item.engineID, let engine = PhoneVideoStudio.Engine(rawValue: raw),
+               PhoneVideoStudio.isInstalled(engine), item.filename == result.lastPathComponent {
+                Button("Kør igen med samme seed", systemImage: "repeat") { restore(item, start: true) }
+                    .disabled(studio.busy)
+            }
         }
         ShareLink(item: result) { Label("Del video", systemImage: "square.and.arrow.up") }
             .frame(minHeight: 44)
@@ -954,6 +1055,8 @@ private enum PhoneVideoExport {
                 }
                 TextField("Hvad skal der ske i videoen?", text: $prompt, axis: .vertical)
                     .lineLimit(2...6).textFieldStyle(.fadedTask).disabled(studio.busy)
+                VideoPromptTranslator(text: $prompt).disabled(studio.busy)
+                advancedControls
                 Label("Tekst til video · uden lyd", systemImage: "speaker.slash")
                     .font(.caption).foregroundStyle(palette.secondary)
                 if !privateSession {
@@ -976,9 +1079,9 @@ private enum PhoneVideoExport {
                     modelSetup
                 }
                 if !studio.busy && studio.ready {
-                    Button("Lav video på iPhone", systemImage: "play.fill") { studio.generate(prompt: prompt, length: studio.length) }
-                        .buttonStyle(MuseStudioButtonStyle())
-                        .disabled(promptProblem != nil)
+                    Button("Lav video på iPhone", systemImage: "play.fill") { if let settings = selectedSettings { studio.generate(prompt: prompt, length: studio.length, settings: settings) } }
+                        .buttonStyle(FadedButtonStyle(kind: .primary))
+                        .disabled(promptProblem != nil || selectedSettings == nil)
                     if let promptProblem { FadedDetailText(promptProblem) }
                 }
                 if !studio.busy, !studio.status.isEmpty { FadedDetailText(studio.status) }
@@ -1067,7 +1170,7 @@ private enum PhoneVideoExport {
                     ? "Ca. 9,7 GB at hente. Første klargøring bruger op til ca. 21 GB ledig lagerplads."
                     : "Modelfilerne fylder flere GB på iPhone. Bliv i appen under hentning.")
                 Button("Hent videomodel", systemImage: "arrow.down.circle", action: studio.download)
-                    .buttonStyle(MuseStudioButtonStyle())
+                    .buttonStyle(FadedButtonStyle(kind: .primary))
             }
             DisclosureGroup("Om videomodellen") {
                 VStack(alignment: .leading, spacing: FadedSpacing.s) {
@@ -1185,7 +1288,7 @@ private enum PhoneReferencePhoto {
                 }
                 .padding(FadedSpacing.m)
             }
-            .background { MuseStudioBackground() }
+            .background { FadedBackground() }
             .foregroundStyle(palette.text)
             .navigationTitle("Referencevideo · prøve")
             .navigationBarTitleDisplayMode(.inline)
@@ -1271,7 +1374,7 @@ private enum PhoneReferencePhoto {
                 player?.pause()
                 studio.runReferenceProbe(prompt: prompt, photos: references, length: length)
             }
-            .buttonStyle(MuseStudioButtonStyle())
+            .buttonStyle(FadedButtonStyle(kind: .primary))
             .disabled(busy || startProblem != nil)
             if !busy, issue == nil, loaded == photos, let startProblem {
                 FadedDetailText(startProblem)

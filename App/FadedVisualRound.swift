@@ -40,7 +40,8 @@ enum FadedYNStill: String {
 //
 // Fælles visuelle komponenter fra de godkendte boards (01–11), som runde 1–3
 // ikke implementerede: ét samlet blå-til-lilla forløb med cyan accent og
-// iOS-glas, plus statusboblen med den lille Young YN. Alt her er additivt:
+// iOS-glas, plus statusboblen (kun tekst og ikon — maskotfiguren bor kun
+// i Dynamic Island, se FadedStatusBubble). Alt her er additivt:
 // ingen eksisterende visning, navigation eller datakilde er ændret.
 // Brugerens valgte farve, sort/grafit, eget foto og tilgængelighedsindstillinger
 // respekteres stadig via FadedPalette/FadedTheme — forløbet herunder gælder
@@ -51,16 +52,7 @@ enum FadedYNStill: String {
 enum FadedBoardTheme {
     // Sampled across the uncovered areas of boards 01–04. The violet light sits
     // at the upper right, while the base behind the wheel returns to blue.
-    static let screenGradient = MeshGradient(
-        width: 3, height: 3,
-        points: [[0, 0], [0.48, 0], [1, 0],
-                 [0, 0.55], [0.49, 0.54], [1, 0.54],
-                 [0, 1], [0.49, 1], [1, 1]],
-        colors: [
-            rgb(21, 62, 119), rgb(25, 39, 110), rgb(36, 34, 138),
-            rgb(15, 41, 86), rgb(21, 37, 100), rgb(34, 35, 127),
-            rgb(13, 39, 70), rgb(24, 45, 87), rgb(33, 54, 105)
-        ])
+    static let screenGradient = FadedVideoSurface.screenGradient
 
     // A card picks up the surrounding light without a second moving backdrop.
     static let reflection = LinearGradient(
@@ -357,86 +349,18 @@ struct YNExpressionGallery: View {
     }
 }
 
-/// Young YN er leveret som ti ark med seks billeder pr. ark, 12 billeder/s.
-/// Afkod kun det aktuelle ark i miniaturestørrelse uden for hovedtråden.
-private actor YoungYNSheets {
-    static let shared = YoungYNSheets()
-    func sheet(_ pose: FadedYNStill, index: Int) -> CGImage? {
-        guard !Task.isCancelled,
-              let url = Bundle.main.url(forResource: "\(pose.rawValue)-\(index)", withExtension: "webp",
-                                        subdirectory: "Mascots/youngYN"),
-              let source = CGImageSourceCreateWithURL(url as CFURL, nil) else { return nil }
-        let options: [CFString: Any] = [
-            kCGImageSourceCreateThumbnailFromImageAlways: true,
-            kCGImageSourceThumbnailMaxPixelSize: 288,
-            kCGImageSourceShouldCacheImmediately: true
-        ]
-        guard let image = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary),
-              image.width == 288, image.height == 192 else { return nil }
-        return image
-    }
-}
-
-private struct YoungYNStatusPortrait: View {
-    let pose: FadedYNStill
-    let size: CGFloat
-    @Environment(\.fadedPalette) private var palette
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @Environment(\.scenePhase) private var scenePhase
-    @AppStorage(AppStorageKeys.qolReduceMotion) private var calmMotion = false
-    @State private var frame: CGImage?
-    @State private var finished = false
-    @State private var visible = false
-
-    var body: some View {
-        let moving = visible && !reduceMotion && !calmMotion && scenePhase == .active
-        ZStack {
-            Circle().fill(palette.raised)
-            if moving, let frame {
-                Image(decorative: frame, scale: 1).resizable().scaledToFit()
-            } else {
-                (finished ? FadedYNStill.idle : pose).image.resizable().scaledToFit()
-            }
-        }
-        .frame(width: size, height: size)
-        .clipShape(Circle())
-        .overlay { Circle().strokeBorder(palette.iris.opacity(0.55)) }
-        .accessibilityHidden(true)
-        .task(id: moving) {
-            frame = nil
-            guard moving, !finished else { return }
-            await play()
-        }
-        .onAppear { visible = true }
-        .onDisappear { visible = false; frame = nil }
-    }
-
-    private func play() async {
-        let clock = ContinuousClock()
-        var deadline = clock.now
-        repeat {
-            for index in 0..<10 {
-                guard !Task.isCancelled else { return }
-                let sheet = await YoungYNSheets.shared.sheet(pose, index: index)
-                guard !Task.isCancelled else { return }
-                guard let sheet else { frame = nil; return }
-                for cell in 0..<6 {
-                    guard !Task.isCancelled else { return }
-                    let box = CGRect(x: (cell % 3) * 96, y: (cell / 3) * 96, width: 96, height: 96)
-                    guard let image = sheet.cropping(to: box) else { frame = nil; return }
-                    frame = image
-                    deadline = max(deadline + .nanoseconds(83_333_333), clock.now)
-                    do { try await clock.sleep(until: deadline) }
-                    catch { return }
-                }
-            }
-        } while pose == .working && !Task.isCancelled
-        if !Task.isCancelled { finished = true; frame = nil }
-    }
-}
-
-/// Vis kun boblen ved en reel hændelse. En konkret bot beholder altid sin egen
-/// figur, også når dens klip mangler eller bevægelse er slået fra.
+/// Vis kun boblen ved en reel hændelse.
+///
+/// Maskot-reglen (Plan 11, chat-runden): figuren må KUN optræde i Dynamic
+/// Island (Live Activity). Boblen viser derfor kun status som tekst og
+/// ikon — intet portræt og intet klip, heller ikke ved .working/.ready.
+/// Tone.mascotState bevares: den er mappingen til figurens tilstande på
+/// Island-siden og bruges af maskottens egen indstillingsflade
+/// (SettingsOverview), men boblen tegner ikke længere figuren selv.
+/// Parametrene bot/usingHeadsetClip/previewFigure er bevaret, så alle
+/// eksisterende kaldesteder uændret kan kalde boblen; de styrer ikke
+/// længere nogen figur — kun previewFigure påvirker stadig, om boblen
+/// tegnes som pille (forhåndsvisningen i indstillinger) eller indlejret.
 struct FadedStatusBubble: View {
     enum Tone: CaseIterable, Hashable {
         case working, ready, waiting, music, film, arcade, pc, offline
@@ -477,27 +401,18 @@ struct FadedStatusBubble: View {
             case .waiting: nil
             }
         }
-
-        var youngYNImage: Image {
-            switch self {
-            case .music: MusePose.music.image
-            case .film: MusePose.cinema.image
-            case .arcade: MusePose.arcade.image
-            case .pc: MusePose.code.image
-            case .waiting: FadedYNStill.idle.image
-            case .offline: FadedYNStill.idle.image
-            case .working: FadedYNStill.working.image
-            case .ready: FadedYNStill.done.image
-            }
-        }
     }
 
     let status: String
     var tone: Tone = .waiting
+    // bot/usingHeadsetClip bevares i signaturen, så de 12 eksisterende
+    // kaldesteder ikke skal ændres, men de har INGEN visuel effekt
+    // længere: portrættet blev fjernet i Plan 11 Chat-runden (maskotten
+    // bor kun i Dynamic Island). Tone.mascotState læses heller ikke
+    // herfra — den hører til Island-fladen.
     var bot: VillageBot? = nil
     var usingHeadsetClip = false
     var previewFigure: String? = nil
-    @AppStorage("fadedai.mascot.status.v1") private var selectedFigure = "youngYN"
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.scenePhase) private var phase
     @AppStorage(AppStorageKeys.qolReduceMotion) private var calm = false
@@ -512,53 +427,25 @@ struct FadedStatusBubble: View {
     @Environment(\.fadedPalette) private var palette
     @Environment(\.dynamicTypeSize) private var typeSize
 
-    @ViewBuilder private var portrait: some View {
-        let owner: VillageBot? = bot?.id == ChatView.mainPreferenceOwnerID ? nil : bot
-        let figure = owner?.villageFigure ?? previewFigure ?? selectedFigure
-        if FadedMascotFigure.isFigure(figure) {
-            FadedMascotFigureView(figure: figure, state: tone.mascotState, size: 28)
-                .id(figure + "/" + (tone.mascotState?.rawValue ?? "still"))
-        } else if let owner {
-            VillageBotAvatar(bot: owner, size: 28, radius: 14)
-        } else if tone == .working || tone == .ready || tone == .waiting {
-            let pose: FadedYNStill = tone == .ready ? .done : (tone == .waiting ? .idle : .working)
-            if tone != .waiting, let url = YNExpression.url(tone == .ready ? "tommel-op" :
-                (usingHeadsetClip ? "arbejder-med-headset-lang" : "arbejder"), "mp4"),
-               !reduceMotion, !calm, phase == .active {
-                FadedMascotClipView(url: url, playsOnce: false, finished: {})
-                    .id(url).frame(width: 34, height: 34).clipShape(Circle())
-            } else {
-                YoungYNStatusPortrait(pose: pose, size: 32)
-                    .id(tone.mascotState)
-            }
-        } else {
-            tone.youngYNImage.renderingMode(.original).resizable().scaledToFit()
-                .frame(width: 28, height: 28)
-                .background(palette.raised, in: Circle())
-                .clipShape(Circle())
-                .overlay { Circle().strokeBorder(palette.iris.opacity(0.55)) }
-                .accessibilityHidden(true)
-        }
-    }
-
     // Runde E (20D/20F): status gives altid som tekst, og teksten må
-    // aldrig klippes af stor skrift. Ved almindelig skrift står portræt,
-    // ikon og tekst på én række som før; ved tilgængelighedsstørrelser
-    // stables de lodret, så hele statusteksten kan ombrydes og læses.
+    // aldrig klippes af stor skrift. Ved almindelig skrift står ikon og
+    // tekst på én række; ved tilgængelighedsstørrelser stables de lodret,
+    // så hele statusteksten kan ombrydes og læses. Der er bevidst intet
+    // portræt i rækken: figuren bor kun i Dynamic Island, og den gamle
+    // formildning (portræt skjult, når Live Activity viste portræt) er
+    // derfor fjernet sammen med portrættet — ChatIslandStatus.hasPortrait
+    // læses ikke længere herfra.
     var body: some View {
         let layout = typeSize.isAccessibilitySize
             ? AnyLayout(VStackLayout(alignment: .leading, spacing: 4))
             : AnyLayout(HStackLayout(spacing: 7))
         let inline = palette.theme == .faded && previewFigure == nil
         return layout {
-            HStack(spacing: 7) {
-                if !inline || !ChatIslandStatus.shared.hasPortrait { portrait }
-                if !palette.isDark {
-                    Image(systemName: tone.icon)
-                        .font(.caption.bold()).foregroundStyle(tone.tint(in: palette))
-                        .symbolEffect(.pulse, options: .repeating.speed(0.7), isActive: animatesSymbol)
-                        .accessibilityHidden(true)
-                }
+            if !palette.isDark {
+                Image(systemName: tone.icon)
+                    .font(.caption.bold()).foregroundStyle(tone.tint(in: palette))
+                    .symbolEffect(.pulse, options: .repeating.speed(0.7), isActive: animatesSymbol)
+                    .accessibilityHidden(true)
             }
             Text(status).font(palette.isDark ? FadedTypography.darkStatus : .caption.bold())
                 .contentTransition(reduceMotion || calm ? .identity : .opacity)

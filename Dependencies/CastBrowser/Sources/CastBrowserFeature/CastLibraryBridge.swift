@@ -100,6 +100,7 @@ import CryptoKit
     public struct Playback {
         public let episodeID: String?
         public let resumeID: String
+        public let explicitSeek: Bool
         public let tracks: [Track]?
         public let id: String
         public let title: String
@@ -119,7 +120,14 @@ import CryptoKit
     }
     public private(set) static var activity: ActivityStatus?
     public private(set) static var nowPlaying: Playback?
+    private static var seekIntent: (id: String, key: String, route: String, target: Double, expires: Date)?
+    static func requestedSeek(to position: Double) {
+        guard let current = nowPlaying else { return }
+        seekIntent = (current.id, current.resumeID, current.route, position, Date().addingTimeInterval(8))
+    }
     private static var wantsControls = false
+    private static var requestedToken: UUID?
+    private static var activityReceiver: CastReturnTarget?
     private static weak var activeModel: CastAppModel?
     public static func recentDialogue(through position: Double? = nil, filmID: String? = nil) async throws -> String {
         guard let activeModel else { return "" }
@@ -211,21 +219,59 @@ import CryptoKit
     }
     public static func refreshVisibility() {
         activity = nil
-        if let model = activeModel { update(model) }
+        if let model = activeModel {
+            if model.observingReturn {
+                if !model.castInBackground && model.returnConfirmed { model.inspectTV(token: activityReceiver?.token) }
+            } else { update(model) }
+        }
     }
-    public static func showControls() {
+    public static func showControls(token: UUID? = nil) {
+        // Opening TV supersedes a queued browser or playback navigation.
+        pending = nil
+        pendingPageKey = nil
+        pendingPlay = nil
+        requestedToken = token
         wantsControls = true
         NotificationCenter.default.post(name: controlsRequested, object: nil)
     }
-    static func takeControls() -> Bool { defer { wantsControls = false }; return wantsControls }
-    static func update(_ model: CastAppModel) {
+    static func takeControls(for model: CastAppModel) -> Bool {
+        guard wantsControls else { return false }
+        wantsControls = false
+        let token = requestedToken
+        requestedToken = nil
+        model.inspectTV(token: token)
+        return true
+    }
+    static func update(_ model: CastAppModel, verifiedReturn: Bool = false) {
         activeModel = model
+        if model.observingReturn {
+            guard !model.castInBackground else { return }
+            guard model.returnConfirmed else {
+                activity = nil
+                nowPlaying = nil
+                seekIntent = nil
+                NotificationCenter.default.post(name: playbackChanged, object: nil)
+                return
+            }
+            // Only a completed request can write the resume store, including a receiver rewind.
+            guard verifiedReturn else { return }
+        }
         updateActivity(model)
         let playbackID = model.filmFrame.map(identity(for:)) ?? model.nowPlayingTitle
         let episode = episodeKey(model)
         let resumeID = Self.resumeKey(episode: episode, content: model.filmFrame?.source.contentID,
                                       title: model.nowPlayingTitle, fallback: playbackID)
-        nowPlaying = model.hasActiveMedia ? Playback(episodeID: episode, resumeID: resumeID, tracks: receiverTracks(model), id: playbackID, title: model.nowPlayingTitle,
+        var explicitSeek = verifiedReturn
+        if let intent = seekIntent {
+            if !model.hasActiveMedia || intent.expires < Date() || intent.id != playbackID ||
+                intent.key != resumeID || intent.route != model.connectionTitle {
+                seekIntent = nil
+            } else if model.playbackPosition.isFinite && abs(model.playbackPosition - intent.target) <= 2 {
+                explicitSeek = true // only the receiver's measured position is stored
+                seekIntent = nil
+            }
+        }
+        nowPlaying = model.hasActiveMedia ? Playback(episodeID: episode, resumeID: resumeID, explicitSeek: explicitSeek, tracks: receiverTracks(model), id: playbackID, title: model.nowPlayingTitle,
             position: model.playbackPosition.isFinite ? max(0, model.playbackPosition) : 0,
             duration: model.playbackDuration.isFinite ? max(0, model.playbackDuration) : 0, playing: model.isPlaying, route: model.connectionTitle) : nil
         NotificationCenter.default.post(name: playbackChanged, object: nil)
@@ -243,23 +289,26 @@ import CryptoKit
             activity = nil
             return
         }
+        guard let target = model.receiverTarget else { activity = nil; return }
+        activityReceiver = target
         let play = model.isPlaying
         let visible = UserDefaults.standard.bool(forKey: "faded.cast.showTitle")
         let title = CastActivityLabel.title(frame.source.title, visible: visible)
         let phase = play ? route.title : "På pause · " + route.title
-        if let latest = activity, latest.token == token, latest.phase == phase,
+        if !model.observingReturn, let latest = activity, latest.token == token, latest.phase == phase,
            latest.title == title, Date().timeIntervalSince(latest.observedAt) < 10 { return }
         let duration = model.playbackDuration
         let known = duration.isFinite && duration > 0 && duration < 864_000
         let progress = known ? min(1, max(0, frame.position / duration)) : nil
         let detail = known ? frame.position.clockString + " / " + duration.clockString : nil
         activity = ActivityStatus(token: token, playing: play, phase: phase, detail: detail,
-                                  progress: progress, observedAt: .now, title: title)
+                                  progress: progress, observedAt: model.returnObservedAt ?? .now, title: title)
     }
 
     public static func controlCast(token: String, play: Bool, allowed: @MainActor () -> Bool) async -> Bool {
         guard let model = activeModel, let snapshot = activity, snapshot.token == token,
               allowed(), let original = model.filmFrame, model.transferState != .running,
+              let receiver = activityReceiver, receiver.matches(model.receiverTarget),
               model.castInBackground || !model.needsStatusCheck,
               CastControlGuard.permits(requested: token, actual: snapshot.token, observedAt: snapshot.observedAt, now: .now) else {
             return false
@@ -269,6 +318,8 @@ import CryptoKit
             // A live status request must succeed before any command, even when locked.
             var frame = try await model.confirmedFilmFrame()
             guard allowed(), activeModel === model, frame.source.matchesCastReceiver(original.source),
+                  receiver.matches(model.receiverTarget), activityReceiver?.matches(receiver) == true,
+                  activity?.observedAt == snapshot.observedAt,
                   let client = GCKCastContext.sharedInstance().sessionManager.currentCastSession?.remoteMediaClient,
                   let media = client.mediaStatus, let tags = media.mediaInformation?.customData as? [String: String],
                   media.playerState == .playing || media.playerState == .paused,
@@ -276,6 +327,7 @@ import CryptoKit
                   CastControlGuard.permits(requested: token, actual: tags["fadedaiAttempt"], observedAt: snapshot.observedAt, now: .now)
             else { return false }
             if (media.playerState == .playing) != play {
+                model.invalidateTVRead()
                 let request = play ? client.play() : client.pause()
                 try await FilmStatusCheck().waitFor(request)
                 let updated = try await model.confirmedFilmFrame()
@@ -283,6 +335,7 @@ import CryptoKit
                 frame = updated
             }
             guard allowed(), activeModel === model, activity?.token == token,
+                  receiver.matches(model.receiverTarget), activityReceiver?.matches(receiver) == true,
                   GCKCastContext.sharedInstance().sessionManager.currentCastSession?.remoteMediaClient === client,
                   client.mediaStatus?.playerState == (play ? .playing : .paused),
                   let info = client.mediaStatus?.mediaInformation, let current = info.customData as? [String: String],
@@ -295,7 +348,11 @@ import CryptoKit
                     detail: known ? frame.position.clockString + " / " + duration.clockString : nil,
                     progress: known ? min(1, max(0, frame.position / duration)) : nil, observedAt: .now,
                     title: CastActivityLabel.title(frame.source.title, visible: visible))
+                // Do not republish the old foreground position with a new timestamp.
+                nowPlaying = nil
                 NotificationCenter.default.post(name: playbackChanged, object: nil)
+            } else if model.observingReturn {
+                model.inspectTV(token: receiver.token)
             } else {
                 model.refreshRemote()
                 update(model)

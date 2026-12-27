@@ -3,6 +3,46 @@ import XCTest
 @testable import PhoneAgentCore
 
 final class AgentNextMessageTests: XCTestCase {
+    @MainActor func testGroupedReadsOverlapAndPublishInRequestOrder() async throws {
+        let store = try AgentTaskStore()
+        let task = AgentRecord(owner: UUID(), goal: "Læs filerne", model: "test")
+        let ids = [UUID(), UUID(), UUID()]
+        let files = ids.map { AgentSourceAccess.fileEntry(id: $0, name: "Dagsorden") }.joined(separator: "\n")
+        try store.save(task)
+        var active = 0, peak = 0
+        let result = try await PhoneAgentLoop(store: store).run(task.id,
+            tools: [AgentSourceAccess.listSpec, AgentSourceAccess.readSpec], model: { _, _ in
+                peak == 0 ? #"{"tool":"workspace_list","input":""}"# :
+                    #"{"tool":"workspace_read","input":"\#(ids[0]), \#(ids[1]), \#(ids[2])"}"#
+            }, execute: { call, record in
+                if call.tool == "workspace_list" {
+                    peak = 1
+                    return .init(call: call, output: files, verified: true)
+                }
+                XCTAssertEqual(record.pending, call)
+                active += 1
+                defer { active -= 1 }
+                peak = max(active, peak)
+                try await Task.sleep(nanoseconds: call.input == ids[0].uuidString ? 50_000_000 : 20_000_000)
+                return .init(call: call, output: call.input, verified: true)
+            }, limit: 4)
+        let reads = result.receipts.filter { $0.tool == "workspace_read" }
+        XCTAssertEqual(reads.map(\.output), ids.map(\.uuidString))
+        XCTAssertEqual(peak, 3)
+        XCTAssertEqual(Set(reads.compactMap(\.batchID)).count, 1)
+        XCTAssertTrue(reads.allSatisfy { $0.durationMs != nil && $0.startedAtMilliseconds != nil && $0.batchID != nil })
+    }
+
+    func testRetryMetadataCannotAuthorizeWritesOrBypassConsent() {
+        XCTAssertTrue(AgentToolFailure(.timeout, spec: AgentSourceAccess.readSpec).retryable)
+        XCTAssertFalse(AgentToolFailure(.denied, spec: AgentSourceAccess.readSpec).retryable)
+        for spec in [AgentToolSpec("write", "write", changesData: true),
+                     AgentToolSpec("private", "private", approval: true),
+                     AgentToolSpec("once", "once", replaySafe: false)] {
+            XCTAssertEqual(AgentToolFailure(.timeout, spec: spec).retryScope, "none")
+        }
+    }
+
     @MainActor func testGroupedReadResumesAtSecondFileWithNewAuthorization() async throws {
         let store = try AgentTaskStore()
         let task = AgentRecord(owner: UUID(), goal: "Læs filerne", model: "test")

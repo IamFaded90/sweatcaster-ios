@@ -8,9 +8,16 @@ struct PCStudioVideoCatalog: Decodable {
         let ready: Bool
         let missing: [String]
         let quickPreview: Bool?
+        struct Sampling: Decodable {
+            let steps: Int
+            let cfg: Double
+            let adjustable: Bool
+        }
+        var sampling: Sampling? = nil
     }
     let modes: [Mode]
     let lastJob, message: String?
+    var customAspect: Bool? = nil
 }
 
 struct PCStudioVideoJob: Decodable {
@@ -22,6 +29,9 @@ struct PCStudioVideoJob: Decodable {
     let seconds: Double?
     let stage: String?
     let step, steps: Int?
+    var seed: UInt64? = nil
+    var renderSteps: Int? = nil
+    var cfg: Double? = nil
 
     var statusTitle: String {
         switch state {
@@ -39,6 +49,7 @@ struct PCStudioVideoJob: Decodable {
                 }
             }
             switch phase {
+            case "stopping": return "Annullerer video…"
             case "queued": return "Venter på PC’en"
             case "preparing": return "Klargør videomodellen"
             case "rendering": return "Genererer video"
@@ -46,7 +57,7 @@ struct PCStudioVideoJob: Decodable {
             default: return "PC’en arbejder på videoen"
             }
         case .ready: return "Din video er klar"
-        case .failed: return "Videoen blev afbrudt"
+        case .failed: return phase == "cancelled" ? "Videoen er annulleret" : "Videoen blev afbrudt"
         }
     }
 
@@ -65,6 +76,10 @@ struct PCStudioVideoInput: Encodable {
     let id, mode, prompt: String
     let photos: [Data]
     let preview: Bool?
+    var aspect: String? = nil
+    var seed: UInt64? = nil
+    var steps: Int? = nil
+    var cfg: Double? = nil
 }
 
 enum PCVideoPromptDraft {

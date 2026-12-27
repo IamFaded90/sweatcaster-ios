@@ -87,22 +87,17 @@ print("PASS relevant local notes and explicit pins")
 '''
 loop=Path("Dependencies/PhoneAgentCore/Sources/PhoneAgentCore/PhoneAgentLoop.swift").read_text(encoding="utf8")
 assert loop.index("AgentFinishPolicy.issue(") < loop.index('task.message = task.resultsChecked ?')
-assert "AgentFinishPolicy.reviewInput(input, goal: planGoal)" in loop
+assert "for prompt in reviewPrompts" in loop
+assert not any(x in loop for x in ("planGoal", "completionCheck", "hasGoal", "AgentFinishPolicy.reviewInput"))
 swift+="\n"+loop[loop.index("enum AgentFinishPolicy {"):]+r'''
 let finish = AgentFinishPolicy.issue
-precondition(finish(nil,false,false,false,false) == nil)
-precondition(finish(nil,true,false,false,true) != nil)
-precondition(finish((1,2),true,true,true,true) != nil)
-precondition(finish((2,2),true,true,true,false) != nil)
-precondition(finish((2,2),true,true,true,true) == nil)
-precondition(finish((2,2),true,true,false,false) == nil)
-let unchanged = try AgentFinishPolicy.reviewInput("test", goal:nil)
-precondition(unchanged == "test")
-let injected = "a\n\"b"
-let scoped = try AgentFinishPolicy.reviewInput("test", goal:injected)
-let decoded = try JSONDecoder().decode([String:String].self, from:Data(scoped.split(separator:"\n").last!.utf8))
-precondition(decoded["planGoal"] == injected)
-print("PASS ordinary chat, required evidence, incomplete steps, goal review, deterministic checks and escaped data")
+precondition(finish(nil,false,false) == nil)
+precondition(finish(nil,true,false) != nil)
+precondition(finish((1,2),false,true) != nil)
+precondition(finish((2,2),true,false) != nil)
+precondition(finish((2,2),true,true) == nil)
+precondition(finish((2,2),false,false) == nil)
+print("PASS mandatory plan and evidence checks independent of model text")
 '''
 window=Path("Dependencies/PhoneAgentCore/Sources/PhoneAgentCore/AgentDecisionWindow.swift").read_text(encoding="utf8")
 swift+="\nstruct Window {\n"+window[window.index("    private var seen ="):window.index("    private struct Proposal")]+"""}

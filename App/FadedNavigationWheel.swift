@@ -1,3 +1,4 @@
+import CastBrowserFeature
 import SwiftUI
 import UIKit
 
@@ -242,8 +243,8 @@ struct FadedNavigationWheel: View {
 
     private var fixedItems: [FadedWheelItem] {
         let home = FadedWheelItem(id: homeID, title: "Hjem", icon: "house")
-        let defaults = [FadedWheelItem(id: "Notes", title: "Chat", icon: "bubble.left.and.bubble.right"),
-                        FadedWheelItem(id: "Continue", title: "Arbejde", icon: "tray.full"),
+        let defaults = [FadedWheelItem(id: "Notes", title: "Chat", icon: FadedActionSymbol.chat),
+                        FadedWheelItem(id: "Continue", title: "Arbejde", icon: FadedActionSymbol.work),
                         FadedWheelItem(id: "create", title: "Skab", icon: "sparkles")]
         let all = [home] + defaults + items
         let ids = NavigationWheelLoop.fixedRoutes(available: items.map(\.id), pinned: pinnedIDs, home: homeID)
@@ -294,8 +295,8 @@ struct FadedNavigationWheel: View {
     private func boardSymbol(_ item: FadedWheelItem) -> String {
         if item.id == homeID { return "house.fill" }
         switch item.id {
-        case "Notes": return "bubble.left"
-        case "Continue": return "briefcase"
+        case "Notes": return FadedActionSymbol.chat
+        case "Continue": return FadedActionSymbol.work
         case "create": return "square.3.layers.3d"
         case "more", "all-tabs": return "ellipsis"
         default: return item.icon

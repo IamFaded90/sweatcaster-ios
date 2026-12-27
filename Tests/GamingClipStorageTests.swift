@@ -5,6 +5,16 @@ import XCTest
 @testable import SweatCaster
 
 final class GamingClipStorageTests: XCTestCase {
+    func testDanishCaptionsCanBeReopenedAsEditableText() throws {
+        let srt = "1\n00:00:00,000 --> 00:00:01,250\nHej\n\n2\n00:00:01,250 --> 00:00:03,000\nVerden\n"
+        var settings = try XCTUnwrap(GamingClipStorage.captionSettings(srt, duration: 2.8))
+        settings.transcript.document?.segments[0].editedText = "Goddag"
+        let copy = try JSONDecoder().decode(VideoEditingConfiguration.self, from: JSONEncoder().encode(settings))
+        XCTAssertEqual(copy.transcript.document?.segments.first?.editedText, "Goddag")
+        XCTAssertEqual(copy.transcript.document?.segments.last?.timeMapping.sourceEndTime, 2.8)
+        XCTAssertNil(GamingClipStorage.captionSettings("bad", duration: 10))
+    }
+
     func testStudioTransferReopensEditsAcrossDownloadsAndDeletionPreservesSource() async throws {
         let temp = FileManager.default.temporaryDirectory
         let first = temp.appendingPathComponent("Sweat-\(UUID()).mp4")

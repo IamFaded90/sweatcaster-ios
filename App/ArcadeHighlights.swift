@@ -4,7 +4,41 @@ import SwiftUI
 /// The recorder belongs to one game session. No microphone or background recording.
 @MainActor final class ArcadeHighlights {
     enum State { case off, starting, buffering, saving, stopping }
-    private(set) var state: State = .off { didSet { changed?() } }
+    private(set) var state: State = .off {
+        didSet {
+            if state != .buffering { lastSample = nil; suggestedUntil = 0; recentSceneChange = false }
+            changed?()
+        }
+    }
+    private var lastSample: [UInt8]?
+    private var suggestedUntil: TimeInterval = 0
+    private(set) var recentSceneChange = false
+
+    // Only while ReplayKit is explicitly enabled. Discard frames immediately and
+    // suggest saving the active buffer, never start or export a recording silently.
+    func inspectFrame(_ image: UIImage?) {
+        guard state == .buffering, !stopRequested, let source = image?.cgImage else { return }
+        var sample = [UInt8](repeating: 0, count: 16 * 12)
+        let valid = sample.withUnsafeMutableBytes { bytes -> Bool in
+            guard let context = CGContext(data: bytes.baseAddress, width: 16, height: 12, bitsPerComponent: 8,
+                                          bytesPerRow: 16, space: CGColorSpaceCreateDeviceGray(),
+                                          bitmapInfo: CGImageAlphaInfo.none.rawValue) else { return false }
+            context.interpolationQuality = .low
+            context.draw(source, in: CGRect(x: 0, y: 0, width: 16, height: 12))
+            return true
+        }
+        guard valid else { return }
+        let now = ProcessInfo.processInfo.systemUptime
+        if let previous = lastSample {
+            let delta = zip(previous, sample).reduce(0) { $0 + abs(Int($1.0) - Int($1.1)) }
+            if delta > sample.count * 55 { suggestedUntil = now + 8 }
+        }
+        lastSample = sample
+        if recentSceneChange != (now < suggestedUntil) {
+            recentSceneChange = now < suggestedUntil
+            changed?()
+        }
+    }
     var changed: (() -> Void)?
     private let recorder = RPScreenRecorder.shared()
     private var stopRequested = false

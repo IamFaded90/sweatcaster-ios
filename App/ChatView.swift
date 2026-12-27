@@ -50,6 +50,7 @@ struct ChatView: View {
     let pcConnectionError: APIError?
     let reconnectPC: (() -> Void)?
     let initialSearch: String
+    let initialTurnID: UUID?
     private let preferPhone: Bool
     private let embedded: Bool
     @Binding private var focusRequest: Bool
@@ -69,6 +70,7 @@ struct ChatView: View {
     @State var agentMode = false
     @State var selectedTaskAgent: UUID?
     @State var needsOwnerChoice = false
+    @State var arcadeCommand: String?
     @State var showSongStudio = false
     @State var artifactRevision: AssistantArtifactDestination?
     @State var pendingHubDestination: ChatHubDestination?
@@ -255,6 +257,18 @@ struct ChatView: View {
             } else if readyPulse != 0, readyPulse == completedReplies {
                 // Kun et bekræftet svar fra samme samtale giver en kort kvittering.
                 FadedStatusBubble(status: "Færdig", tone: .ready, bot: statusBubbleBot)
+            } else if routeChoice.location == .pc, api == nil || pcEngineOffline {
+                // Offline-tone (Plan 11, chat-runden): brugeren har valgt
+                // PC, og kilden er beviseligt utilgængelig — samme betingelse
+                // som stedvælgerens "PC · offline" i ChatControls
+                // (api == nil eller pcEngineOffline fra hub/transport).
+                // Der bruges bevidst IKKE !pcReadyForText alene: den er også
+                // falsk, mens modeller blot indlæses eller listen er tom,
+                // og det er ikke et offline-signal. Tonen vises kun som
+                // tekst i appen; maskottens sovende-tilstand på Dynamic
+                // Island kræver et tilstandsfelt i ContentState og er
+                // IKKE koblet (Codex-opgave, se Plan11/Chat/08).
+                FadedStatusBubble(status: "PC offline", tone: .offline, bot: statusBubbleBot)
             } else if palette.theme != .faded && !composerFocused && !showHistory {
                 FadedStatusBubble(status: "Klar", tone: .waiting, bot: statusBubbleBot)
             }
@@ -275,7 +289,7 @@ struct ChatView: View {
          onBack: (() -> Void)? = nil, openHome: @escaping () -> Void, openImageStudio: ((String) -> Void)? = nil,
          pcTargetAddress: String? = nil, pcQueueTargetID: String? = nil,
          pcConnectionError: APIError? = nil, reconnectPC: (() -> Void)? = nil,
-         initialSearch: String = "", openPrivateStudio: (() -> Void)? = nil, preferPhone: Bool = false,
+         initialSearch: String = "", initialTurnID: UUID? = nil, openPrivateStudio: (() -> Void)? = nil, preferPhone: Bool = false,
          embedded: Bool = false, focusRequest: Binding<Bool> = .constant(false),
          homeEntry: HomeChatEntry? = nil,
          newConversationRequest: UUID? = nil, onConsumeNewConversation: (() -> Void)? = nil,
@@ -295,6 +309,7 @@ struct ChatView: View {
         self.pcQueueTargetID = pcQueueTargetID
         self.pcConnectionError = pcConnectionError
         self.reconnectPC = reconnectPC
+        self.initialTurnID = initialTurnID
         self.initialSearch = FadedSearchIndex.boundedQuery(initialSearch)
         self.preferPhone = preferPhone
         self.embedded = embedded
@@ -370,6 +385,13 @@ struct ChatView: View {
                     }
             }
         }
+        .sheet(isPresented: Binding(get: { arcadeCommand != nil }, set: { if !$0 { arcadeCommand = nil } })) {
+            ArcadeView(onBack: { arcadeCommand = nil }, initialCommand: arcadeCommand,
+                       createCover: openImageStudio.map { open in { brief in
+                           arcadeCommand = nil
+                           open(brief)
+                       } })
+        }
         .sheet(isPresented: $showSongStudio) { SongStudioView(api: api as? LiveAPI) }
         .sheet(item: $artifactRevision) { AssistantArtifactEditor(destination: $0, api: api as? LiveAPI, model: phoneModel) }
         .fullScreenCover(isPresented: $showChatCamera, onDismiss: {
@@ -423,7 +445,7 @@ struct ChatView: View {
                     .accessibilityLabel("Luk sidemenu").accessibilityAddTraits(.isButton)
                 VStack(spacing: 0) {
                     HStack {
-                        Text("FadedAI").font(.title2.bold())
+                        Text("Samtaler").font(.title2.bold()).accessibilityAddTraits(.isHeader)
                         Spacer()
                         Button("Luk menu", systemImage: "xmark") { showHistory = false }
                             .labelStyle(.iconOnly).frame(width: 44, height: 44)
@@ -452,9 +474,26 @@ struct ChatView: View {
 
     private var historySidebar: some View {
         VStack(spacing: 0) {
-            Picker("Chat eller agentopgaver", selection: $agentMode) {
-                Text("Chat").tag(false)
-                Text("Agenter").tag(true)
+            if !demo {
+                Button {
+                    showHistory = false
+                    showConversationAgents = true
+                } label: {
+                    HStack(spacing: 10) {
+                        Image(systemName: "person.2.fill").foregroundStyle(palette.cyan)
+                        Text("Vælg AI").font(.subheadline.weight(.semibold))
+                        Spacer(minLength: 4)
+                        Image(systemName: "chevron.right").font(.caption).foregroundStyle(palette.secondary)
+                    }.frame(minHeight: 44).contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .disabled(chatIsBusy || dictation.active)
+                .padding(.horizontal, FadedSpacing.m)
+                .accessibilityIdentifier("chat.drawer.agents")
+            }
+            Picker("Historik eller agentopgaver", selection: $agentMode) {
+                Text("Historik").tag(false)
+                Text("Opgaver").tag(true)
             }
             .pickerStyle(.segmented)
             .padding(.horizontal, FadedSpacing.m)
@@ -555,7 +594,7 @@ struct ChatView: View {
                     }
                 }
                 .background {
-                    if palette.theme == .faded && !agentMode && !demo { Rectangle().fill(.ultraThinMaterial) }
+                    if !agentMode && !demo { Rectangle().fill(.ultraThinMaterial) }
                 }.zIndex(2)
             } else if chatIsBusy {
                 // Kompakt liggende redigering fjerner hele overskriften
@@ -568,17 +607,15 @@ struct ChatView: View {
                     .padding(.horizontal, FadedSpacing.edge)
                     .padding(.top, FadedSpacing.xs)
             }
-            if !demo && !agentMode && palette.theme != .faded {
-                sourcePicker
-                    .padding(.horizontal, FadedSpacing.edge).padding(.bottom, FadedSpacing.xs)
-            }
             if agentMode {
                 chatAgentWorkspace
             } else {
                 transcriptScroll(userBubbleWidth: userBubbleWidth, proxy: proxy)
                     // Reserve space at rest, but let messages scroll behind the fixed glass.
+                    // Samme inset-adfærd i alle temaer; glasset bruger
+                    // temaets egen palet (thinMaterial + palette.cyan).
                     .safeAreaInset(edge: .top, spacing: 0) {
-                        if !demo && palette.theme == .faded {
+                        if !demo {
                             sourcePicker
                                 .frame(maxWidth: 342)
                                 .padding(.horizontal, FadedSpacing.edge)
@@ -745,6 +782,12 @@ struct ChatView: View {
                 if phase == .background { phonePromptCache = PhonePromptCache(); dictation.stop(); stopChatSpeech() }
             }
             .onReceive(NotificationCenter.default.publisher(for: SwiftletPack.didChange)) { _ in phoneCatalog.invalidate() }
+            .onReceive(NotificationCenter.default.publisher(for: StudioImageFiles.didDelete)) { event in
+                guard let name = event.object as? String else { return }
+                guard turns.contains(where: { $0.imageName == name }) else { return }
+                for index in turns.indices where turns[index].imageName == name { turns[index].imageName = nil }
+                save()
+            }
             .onReceive(NotificationCenter.default.publisher(for: PCChatOutbox.didChange)) { _ in reloadOutbox() }
         return notifications
             .onChange(of: outboxOwnerID) { activateOutboxOwner() }
@@ -757,6 +800,7 @@ struct ChatView: View {
             }
             .onChange(of: newConversationRequest) { consumeEntryRequests() }
             .onChange(of: initialSearch) { consumeEntryRequests() }
+            .onChange(of: initialTurnID) { if initialTurnID != nil { consumeEntryRequests() } }
             .onChange(of: preferPhone) { consumeEntryRequests() }
             .onChange(of: task != nil) { _, active in
                 ChatScreenWake.hold(wakeID, whileReplying: chatVisible && active && chatScenePhase == .active)
@@ -821,6 +865,26 @@ struct ChatView: View {
 
     private func consumeEntryRequests() {
         guard loaded else { return }
+        if let id = initialTurnID {
+            defer { onConsumeSearch?() }
+            guard task == nil else { chatNotice = "Vent på det aktuelle svar og åbn samtalen igen."; return }
+            if !turns.contains(where: { $0.id == id }) {
+                refreshHistorySessions()
+                guard let session = archivedSessions.first(where: { $0.turns.contains(where: { $0.id == id }) }),
+                      openConversation(session) else {
+                    chatNotice = "Samtalen kunne ikke åbnes. Den kan være slettet."
+                    return
+                }
+            }
+            guard agentScopedTurns.contains(where: { $0.id == id }) else {
+                chatNotice = "Beskeden tilhører en anden AI."
+                return
+            }
+            composerFocused = false
+            chatSearch = ""
+            jumpToHistoryMessage(id)
+            return
+        }
         if !initialSearch.isEmpty {
             composerFocused = false
             chatSearch = initialSearch

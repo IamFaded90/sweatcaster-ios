@@ -15,6 +15,22 @@ let package = Package(name: "IntegrationChecks", targets: [
 SWIFT
 cp /src/App/AssistantWorkingContext.swift Sources/SweatCaster/
 cp /src/App/AssistantToolCatalog.swift /src/App/AssistantToolLoop.swift Sources/SweatCaster/
+# Exercise the exact catalogue used on iOS, without importing GRDB or downloading packages.
+core=/src/Dependencies/PhoneAgentCore/Sources/PhoneAgentCore
+{
+    printf 'import Foundation\n'
+    sed -n '/^public struct AgentToolSpec: Sendable {/,/^}/p' "$core/AgentRecord.swift"
+    for owner in AgentSourceAccess AgentSharedDocumentSearch CardSaleEvidence AgentToolDiscovery; do
+        printf 'public enum %s {\n' "$owner"
+        sed -n '/^    public static let .* = AgentToolSpec(/p' "$core/$owner.swift"
+        sed -n '/^    public static func asksAboutToolsOnly(/,/^    }/p' "$core/$owner.swift"
+        printf '}\n'
+    done
+    printf 'public extension AgentToolSpec {\n'
+    sed -n '/^    static let publicSearch = AgentToolSpec(/,/^    var receiptEligible:/p' "$core/AgentToolDiscovery.swift"
+    printf '}\n'
+    sed -n '/^public enum AgentToolCatalog {/,/^}/p' "$core/AgentToolDiscovery.swift"
+} > Sources/SweatCaster/SharedToolCatalog.swift
 printf 'import Foundation\n' > Sources/SweatCaster/PublicLookupEvidence.swift
 sed -n '/^public enum PublicLookupEvidence/,/^public enum AgentIntent/ p' /src/Dependencies/PhoneAgentCore/Sources/PhoneAgentCore/AgentIntent.swift | sed '$d' >> Sources/SweatCaster/PublicLookupEvidence.swift
 cp /src/App/AssistantSpecialistHandoff.swift Sources/SweatCaster/

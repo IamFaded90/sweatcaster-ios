@@ -24,6 +24,8 @@ final class AgentPersonalPreferenceTests: XCTestCase {
         XCTAssertEqual(result, "Der er to aftaler den dag.")
         XCTAssertTrue(AgentLocalTool.asksAboutOwnCalendar("Hvor mange møder har jeg på torsdag?"))
         XCTAssertFalse(AgentLocalTool.asksAboutOwnCalendar("Hvordan opfinder man en kalender?"))
+        XCTAssertFalse(AgentLocalTool.asksAboutOwnCalendar("Hvad kan du med min kalender?"))
+        XCTAssertTrue(AgentLocalTool.asksAboutOwnCalendar("Hvad har jeg i min kalender?"))
     }
 
     @MainActor func testToolLoopStopsForRepeatsWritesMalformedRequestsAndFailedModels() async throws {

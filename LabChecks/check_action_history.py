@@ -4,13 +4,17 @@ import subprocess
 root=Path(__file__).resolve().parents[1]
 src=(root/"Dependencies/PhoneAgentCore/Sources/PhoneAgentCore/AgentWorkTimeline.swift").read_text(encoding="utf8")
 ui=(root/"EngineLab/LabDeliveryView.swift").read_text(encoding="utf8").split("struct LabActionHistory: View {")[1]
+chat = (root/"App/ChatComponents.swift").read_text(encoding="utf8")
+steps = chat[chat.index("    private static func showsRejection"):chat.index("    private func stateText(_ task: AgentRecord)")].replace("private static","static")
 code="""import Foundation
 enum AgentToolDiscovery {static let spec = (name:"tool_help",value:0)}
 public struct AgentRecord {
  public struct Stage {public enum Phase: Sendable {case suggested,waiting,running,verified,unconfirmed,paused}}
  struct Entry {let id: UUID;let tool:String;let verified:Bool}
  struct Plan {var tools:[String]}
- enum State {case queued,running,awaitingApproval,paused,completed}
+ var rejectedCalls:[Entry]?
+ var message = ""
+ enum State {case needsHelp,queued,running,awaitingApproval,paused,completed}
  let id=UUID()
  var state=State.running
  var executing=false
@@ -21,9 +25,18 @@ public struct AgentRecord {
  var workPlan:Plan?
 """ + src[src.index("    public struct WorkItem"):] + """
 enum UI {
-""" + ui[ui.index("    private static func title"):ui.index("    var body:")].replace("private static","static") + """
+""" + steps + ui[ui.index("    private static func title"):ui.index("    var body:")].replace("private static","static") + """
 }
 var record=AgentRecord()
+precondition(record.workTimeline.isEmpty && !UI.showsRejection(record))
+record.state = .needsHelp
+record.message = "Handlingen blev afvist. Intet blev udført."
+record.rejectedCalls = [.init(id:UUID(),tool:"reminder_create",verified:false)]
+precondition(UI.showsRejection(record) && record.workTimeline.isEmpty)
+record = AgentRecord()
+record.currentReceipts = [.init(id:UUID(),tool:"source_read",verified:true)]
+precondition(UI.stepTitle(record.workTimeline[0],fallback:"") == "Læste dokument")
+record = AgentRecord()
 let key=UUID(), deleted=UUID()
 record.currentReceipts=[.init(id:key,tool:"mail_find",verified:true),.init(id:key,tool:"mail_find",verified:false),.init(id:deleted,tool:"mail_read",verified:true),.init(id:UUID(),tool:"tool_help",verified:true)]
 record.deletedResults=[deleted]

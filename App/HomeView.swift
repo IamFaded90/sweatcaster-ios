@@ -47,7 +47,7 @@ struct Home: View {
             switch self {
             case .connection: "netværk forbindelse IP QR Hjem Tailscale Composio Gmail konti mobildata"
             case .models: "model download hentning lagerplads offline Core ML Apple Foundation Ollama Grok automatisk"
-            case .appearance: "tema Muse mørk lys OLED skrifttype tekststørrelse animation haptik stemmer tale lyd"
+            case .appearance: "baggrund tapet Ink Smoke blå røg uden bevægelse skærm tema Muse mørk lys OLED skrifttype tekststørrelse animation haptik stemmer tale lyd"
             case .diagnostics: "ping fejllog eksport ressourcer notifikationer Live Activity ryd"
             }
         }
@@ -154,6 +154,7 @@ struct Home: View {
     @State var searchDestination: FadedSearchDestination?
     @State var searchBot: SearchBot?
     @State var searchChatQuery = ""
+    @State var recentChatTurnID: UUID?
     @State var searchVideoJobID: String?
     @State var searchCodePath: String?
     @State var showNotes = false
@@ -252,7 +253,8 @@ struct Home: View {
     @AppStorage(AppStorageKeys.videoHiddenUnavailableJobs) var archivedVideoJobsData = Data()
     @AppStorage(AppStorageKeys.spacesOnboarded) var onboarded = false
     @AppStorage(AppStorageKeys.spacesFont) var font = "Standard"
-    @AppStorage(AppStorageKeys.spacesMotion) var motion = false
+    @AppStorage(FadedSmokeStyle.key) var smokeStyle = FadedSmokeStyle.ink
+    @AppStorage(AppStorageKeys.spacesMotion) var motion = true
     @AppStorage(AppStorageKeys.spacesShortcut) var shortcut = ""
     @Environment(\.accessibilityReduceMotion) var reduceMotion
     @AppStorage(AppStorageKeys.videoLastMood) var selectedVideoMood: Mood = .hype
@@ -416,7 +418,7 @@ struct Home: View {
                 .tabItem { Label("Hjem", systemImage: "house.fill") }.tag(Space.brain.rawValue)
             DeferredHomeTab(isSelected: selectedHomeTab == Space.notes.rawValue) { AnyView(chatTab) }
                 .toolbarVisibility(.hidden, for: .tabBar)
-                .tabItem { Label("Chat", systemImage: "bubble.left.fill") }.tag(Space.notes.rawValue)
+                .tabItem { Label("Chat", systemImage: FadedActionSymbol.chat) }.tag(Space.notes.rawValue)
             DeferredHomeTab(isSelected: selectedHomeTab == Space.privateChat.rawValue, keepAlive: false) {
                 AnyView(OfflineStudio(api: nil, sessionUnlocked: $nsfwSessionUnlocked,
                     onPrivateSessionEnded: showPrivateSessionNotice, initialPage: .chat,
@@ -461,12 +463,12 @@ struct Home: View {
                         })
                     : AnyView(FadedContinueView(api: studioAPI, open: openEvening, onBack: goBack))
             }.toolbarVisibility(.hidden, for: .tabBar)
-                .tabItem { Label("Arbejde", systemImage: "tray.full") }.tag(Space.resume.rawValue)
+                .tabItem { Label("Arbejde", systemImage: FadedActionSymbol.work) }.tag(Space.resume.rawValue)
             Color.clear
                 .toolbarVisibility(.hidden, for: .tabBar)
                 .tabItem { Label("Film", systemImage: "play.tv") }.tag(Space.entertainment.rawValue)
             DeferredHomeTab(isSelected: selectedHomeTab == Space.arcade.rawValue) {
-                AnyView(ArcadeView(onBack: goBack))
+                AnyView(ArcadeView(onBack: goBack, createCover: { openStudio(.images, prompt: $0) }))
             }.toolbarVisibility(.hidden, for: .tabBar)
                 .tabItem { Label("Arkade", systemImage: "gamecontroller.fill") }.tag(Space.arcade.rawValue)
             DeferredHomeTab(isSelected: selectedHomeTab == Space.clips.rawValue) {
@@ -574,8 +576,6 @@ struct Home: View {
                         } else {
                             Button("Tilbage", systemImage: "chevron.left", action: goBack)
                                 .labelStyle(.iconOnly).frame(minWidth: 44, minHeight: 44)
-                            FadedArtwork(.mark).frame(width: 34, height: 34)
-                                .accessibilityLabel("FadedAI").accessibilityAddTraits(.isHeader)
                         }
                     }
                 }
@@ -620,7 +620,6 @@ struct Home: View {
 
     private var dashboardWordmark: some View {
         HStack(spacing: FadedSpacing.s) {
-            FadedArtwork(.mark).frame(width: 34, height: 34)
             Text("FadedAI").foregroundStyle(palette.text)
                 .font(.title3.bold())
                 .accessibilityLabel("FadedAI").accessibilityAddTraits(.isHeader)
@@ -774,6 +773,7 @@ struct Home: View {
                     Text(privateAutoClear ? "Samtalen, kladden og midlertidige billeder ryddes, når du går videre."
                          : "Studiet låses. Lås op igen for at fortsætte på denne iPhone.")
                 }
+            .fadedWallpaperPaused(media != nil)
             .sheet(item: $media) { Preview(media: $0) }
             .sheet(isPresented: $showChat, onDismiss: refreshAfterChat) { chatSheet }
             .sheet(isPresented: $showClaudeFunctions) { ClaudeFunctionsHubView(api: model.isDemo ? nil : model.api as? LiveAPI) }

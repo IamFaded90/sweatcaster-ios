@@ -202,7 +202,7 @@ struct StudioPCImageModelPicker: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             FadedSectionHeader("Alle billedmodeller",
-                               detail: "Samlet oversigt over billedmodeller på iPhone, PC og i cloud. Hastighed er ikke målt for nogen af modellerne.")
+                               detail: "Samlet oversigt over billedmodeller på iPhone, PC og i cloud.")
             ForEach(StudioImageModel.allCases) { model in phoneRow(model) }
             ForEach(StudioPCImageModel.allCases) { model in pcRow(model) }
             ForEach(PCMediaProfiles.Kind.image.choices, id: \.0) { choice in wanGPRow(choice) }
@@ -221,6 +221,7 @@ struct StudioPCImageModelPicker: View {
     }
 
     private func phoneRow(_ model: StudioImageModel) -> some View {
+        let elapsed = UserDefaults.standard.double(forKey: "studio.lastImageSeconds." + model.id)
         let bytes = model.downloadFiles.reduce(Int64(0)) { $0 + $1.bytes }
         let size = ByteCountFormatter.string(fromByteCount: bytes, countStyle: .decimal)
         return registryRow(
@@ -230,7 +231,7 @@ struct StudioPCImageModelPicker: View {
                 "Download: Ca. \(size) at hente",
                 model.isInstalled ? "Status: Installeret på iPhone" : "Status: Ikke hentet til iPhone",
                 "Indstillinger: \(model.renderSize) × \(model.renderSize) · \(model.renderSteps) trin ved generering",
-                "Hastighed er ikke målt"
+                elapsed > 0 ? "Seneste billede på iPhone · " + String(format: "%.1f sek.", elapsed) : "Hastighed er ikke målt"
             ])
     }
 
@@ -402,7 +403,7 @@ extension OfflineStudio {
                             VStack(alignment: .leading, spacing: 0) { privateTurnImageActions(file: file, name: name) }
                         }.frame(minHeight: 44)
                     } else {
-                        Text("Billedet er slettet.").foregroundStyle(.secondary)
+                        Text("Billedet er ikke tilgængeligt på denne iPhone.").foregroundStyle(.secondary)
                     }
                 }
             }
@@ -567,7 +568,7 @@ extension OfflineStudio {
                 privatePCModelPicker
                 PCImageEngineStatusRow(api: api, refreshCount: pcImageRefresh)
                 FadedDetailText(baseImage == nil ? "Beskrivelsen sendes til din parrede PC."
-                                : "Dine valgte fotos sendes til din parrede PC, når du laver billedet.")
+                                : "Fotos og eventuel maske sendes til din parrede PC. Midlertidige filer kan blive liggende.")
             }
             if imagePromptFocused && baseImage == nil && StudioImageDraft(imagePrompt).hasSubject && studioHeightClass != .compact {
                 imagePromptSuggestions

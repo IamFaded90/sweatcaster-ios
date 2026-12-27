@@ -1,12 +1,239 @@
 // OfflineStudioGallery.swift
 // Viser billedhistorik, metadata og eksplicit eksport til Fotos.
 
+import CoreImage
 import ImageIO
 import LocalAuthentication
 import Photos
 import SwiftUI
 import UIKit
 import UniformTypeIdentifiers
+
+// Only the downsampled reference is returned. Never write into a gallery original.
+private enum StudioPhotoLook: String, CaseIterable, Sendable {
+    case chrome = "Glød", fade = "Dis", instant = "Retro", noir = "Noir"
+    case process = "Kølig", transfer = "Gylden", tonal = "Sølv"
+
+    var filter: String {
+        switch self {
+        case .chrome: "CIPhotoEffectChrome"
+        case .fade: "CIPhotoEffectFade"
+        case .instant: "CIPhotoEffectInstant"
+        case .noir: "CIPhotoEffectNoir"
+        case .process: "CIPhotoEffectProcess"
+        case .transfer: "CIPhotoEffectTransfer"
+        case .tonal: "CIPhotoEffectTonal"
+        }
+    }
+}
+
+private actor StudioLookRenderer {
+    private let context = CIContext(options: [.cacheIntermediates: false])
+
+    func render(_ image: UIImage, look: StudioPhotoLook, amount: Double, edge: Int) -> UIImage? {
+        guard !Task.isCancelled, image.size.width > 0, image.size.height > 0 else { return nil }
+        return autoreleasepool {
+            let factor = min(image.scale, CGFloat(edge) / max(image.size.width, image.size.height))
+            let size = CGSize(width: max(1, (image.size.width * factor).rounded()),
+                              height: max(1, (image.size.height * factor).rounded()))
+            let format = UIGraphicsImageRendererFormat()
+            format.scale = 1
+            format.opaque = true
+            let upright = UIGraphicsImageRenderer(size: size, format: format).image { ctx in
+                UIColor.white.setFill()
+                ctx.fill(CGRect(origin: .zero, size: size))
+                image.draw(in: CGRect(origin: .zero, size: size))
+            }
+            guard let cg = upright.cgImage, let filter = CIFilter(name: look.filter) else { return nil }
+            let source = CIImage(cgImage: cg)
+            filter.setValue(source, forKey: kCIInputImageKey)
+            guard let filtered = filter.outputImage else { return nil }
+            let output = source.applyingFilter("CIDissolveTransition", parameters: [
+                kCIInputTargetImageKey: filtered, kCIInputTimeKey: amount
+            ])
+            guard !Task.isCancelled, let rendered = context.createCGImage(output, from: source.extent) else { return nil }
+            return UIImage(cgImage: rendered)
+        }
+    }
+}
+
+@MainActor struct StudioEffectsSheet: View {
+    private struct Edit: Equatable {
+        var look = StudioPhotoLook.chrome
+        var amount = 0.75
+    }
+    let image: UIImage
+    let completion: (Data) -> Void
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.fadedPalette) private var palette
+    @State private var renderer = StudioLookRenderer()
+    @State private var edit = Edit()
+    @State private var renderedEdit: Edit?
+    @State private var previews: [StudioPhotoLook: UIImage] = [:]
+    @State private var displayed: UIImage?
+    @State private var showOriginal = false
+    @State private var error: String?
+    @State private var saving = false
+    @State private var savedEdit: Edit?
+    @Environment(\.accessibilityReduceMotion) private var reduceEffectMotion
+
+    init(image: UIImage, completion: @escaping (Data) -> Void) {
+        self.image = image
+        self.completion = completion
+    }
+
+    var body: some View {
+        NavigationStack {
+            ScrollView {
+                VStack(spacing: 16) {
+                    Image(uiImage: showOriginal ? image : (displayed ?? image))
+                        .resizable().scaledToFit().frame(maxHeight: 356)
+                        .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
+                        .accessibilityLabel(showOriginal ? "Original" : edit.look.rawValue)
+                        .overlay {
+                            if !showOriginal && renderedEdit != edit && error == nil {
+                                ProgressView().padding(12).background(.thinMaterial, in: Circle())
+                            }
+                        }
+                    if palette.theme == .faded {
+                        StudioMuseBoard.Pill(values: [true, false], selection: $showOriginal) {
+                            $0 ? "Original" : "Med effekt"
+                        }
+                    } else {
+                        Picker("Sammenlign", selection: $showOriginal) {
+                            Text("Original").tag(true)
+                            Text("Med effekt").tag(false)
+                        }.pickerStyle(.segmented)
+                    }
+                    strip
+                    HStack {
+                        Label("Styrke", systemImage: "slider.horizontal.3")
+                        Spacer()
+                        Text(edit.amount, format: .percent.precision(.fractionLength(0))).monospacedDigit()
+                    }
+                    Slider(value: $edit.amount, in: 0...1, step: 0.01)
+                        .accessibilityLabel("Styrke").tint(palette.cyan)
+                        .onChange(of: edit.amount) { _, _ in showOriginal = false }
+                    if let error { Text(error).font(.callout).foregroundStyle(palette.warning) }
+                    if let displayed, renderedEdit == edit, !showOriginal {
+                        HStack(spacing: 24) {
+                            Button(savedEdit == edit ? "Gemt" : "Gem i Fotos",
+                                   systemImage: savedEdit == edit ? "checkmark.circle.fill" : "square.and.arrow.down") {
+                                saving = true
+                                let selected = edit
+                                Task { await savePhoto(displayed, selected: selected) }
+                            }.disabled(saving || savedEdit == edit).frame(minHeight: 44)
+                            ShareLink(item: Image(uiImage: displayed),
+                                      preview: SharePreview("Billede", image: Image(uiImage: displayed))) {
+                                Label("Del", systemImage: "square.and.arrow.up").frame(minHeight: 44)
+                            }
+                        }.tint(palette.cyan)
+                    }
+                    Button {
+                        guard !showOriginal, renderedEdit == edit,
+                              let bytes = displayed?.jpegData(compressionQuality: 0.95),
+                              let data = StudioPhotoInput.downsample(bytes) else {
+                            error = "Billedet kunne ikke klargøres. Vælg en anden effekt."
+                            return
+                        }
+                        completion(data)
+                        dismiss()
+                    } label: {
+                        Label("Brug som reference", systemImage: "photo.badge.plus")
+                            .font(.headline).foregroundStyle(palette.theme == .faded ? Color.white : palette.onIris)
+                            .frame(maxWidth: .infinity, minHeight: 50)
+                            .background {
+                                if palette.theme == .faded { StudioMuseBoard.primary }
+                                else { palette.iris }
+                            }.clipShape(.rect(cornerRadius: 16))
+                    }
+                    .buttonStyle(MusePress())
+                    .disabled(showOriginal || renderedEdit != edit || displayed == nil || saving)
+                    Text("På iPhone · Originalen bevares").font(.caption).foregroundStyle(palette.secondary)
+                }.padding(18)
+            }
+            .background {
+                if palette.theme == .faded { StudioMuseBoard.background.ignoresSafeArea() }
+                else { FadedBackground(variant: .studio) }
+            }
+            .animation(reduceEffectMotion ? nil : .easeInOut(duration: 0.18), value: showOriginal)
+            .navigationTitle("Effekter").navigationBarTitleDisplayMode(.inline)
+            .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Luk") { dismiss() } } }
+            .task(id: edit) {
+                let requested = edit
+                error = nil
+                do { try await Task.sleep(nanoseconds: 55_000_000) } catch { return }
+                let result = await renderer.render(image, look: requested.look, amount: requested.amount,
+                                                   edge: 2048)
+                guard !Task.isCancelled, requested == edit else { return }
+                guard let result else {
+                    renderedEdit = nil
+                    error = "Effekten kunne ikke vises. Prøv en anden."
+                    return
+                }
+                displayed = result
+                renderedEdit = requested
+            }
+        }
+    }
+
+    private func savePhoto(_ photo: UIImage, selected: Edit) async {
+        defer { saving = false }
+        error = nil
+        let current = PHPhotoLibrary.authorizationStatus(for: .addOnly)
+        let permission = current == .notDetermined ? await PHPhotoLibrary.requestAuthorization(for: .addOnly) : current
+        guard permission == .authorized || permission == .limited else {
+            error = "Tillad adgang til at tilføje billeder i Fotos."
+            return
+        }
+        guard let data = photo.jpegData(compressionQuality: 0.95) else {
+            error = "Billedet kunne ikke klargøres."
+            return
+        }
+        do {
+            try await PHPhotoLibrary.shared().performChanges {
+                PHAssetCreationRequest.forAsset().addResource(with: .photo, data: data, options: nil)
+            }
+            savedEdit = selected
+        } catch { self.error = "Kunne ikke gemme i Fotos. Prøv igen." }
+    }
+
+    private var strip: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 12) {
+                ForEach(StudioPhotoLook.allCases, id: \.self) { look in
+                    let active = look == edit.look
+                    Button {
+                        showOriginal = false
+                        edit.look = look
+                    } label: {
+                        VStack(spacing: 6) {
+                            Color.clear.frame(width: 88, height: 102)
+                                .overlay {
+                                    if let thumb = previews[look] {
+                                        Image(uiImage: thumb).resizable().scaledToFill()
+                                    } else { Image(systemName: "photo") }
+                                }
+                                .clipShape(RoundedRectangle(cornerRadius: 14))
+                                .overlay {
+                                    if active { RoundedRectangle(cornerRadius: 14).strokeBorder(palette.cyan, lineWidth: 3) }
+                                }
+                            Text(look.rawValue).font(.subheadline.weight(.medium))
+                                .foregroundStyle(active ? palette.cyan : palette.text)
+                        }
+                    }.buttonStyle(MusePress()).accessibilityAddTraits(active ? .isSelected : [])
+                }
+            }
+        }.task {
+            for look in StudioPhotoLook.allCases {
+                guard !Task.isCancelled else { return }
+                let thumb = await renderer.render(image, look: look, amount: 1, edge: 240)
+                guard !Task.isCancelled else { return }
+                previews[look] = thumb
+            }
+        }
+    }
+}
 
 @MainActor private struct StudioPhotoSaveButton: View {
     let file: URL
@@ -57,17 +284,10 @@ enum StudioGallerySort: String, CaseIterable, Identifiable {
     var id: Self { self }
 }
 
-/// Plan 11 Runde 04 (B): søge- og sorteringstilstand for galleriet.
-/// OfflineStudios @State-variabler bor i OfflineStudio.swift (et andet
-/// holds fil), så tilstanden ejes her i Gallery-filen af denne lille boks;
-/// `rebuildGalleryCache()` læser den direkte, og bindings nedenfor kalder
-/// den efter hver ændring. Det er kun UI-tilstand — ingen ny datamodel
-/// for billeder eller metadata.
-final class StudioGalleryQuery {
-    static let shared = StudioGalleryQuery()
+/// Search terms stay in the current studio, including in private sessions.
+struct StudioGalleryQuery {
     var searchText = ""
     var sort: StudioGallerySort = .newest
-    private init() {}
 }
 
 struct StudioGalleryIndex: Sendable {
@@ -290,8 +510,10 @@ extension OfflineStudio {
         galleryIndex = StudioGalleryIndex()
         selectedGalleryImages.removeAll()
         galleryTag = ""
-        StudioGalleryQuery.shared.searchText = ""
-        StudioGalleryQuery.shared.sort = .newest
+        galleryFolder = ""
+        galleryFolderDraft = ""
+        galleryQuery.searchText = ""
+        galleryQuery.sort = .newest
         rebuildGalleryCache()
     }
 
@@ -331,6 +553,7 @@ extension OfflineStudio {
         do {
             if privateSession {
                 guard privateImages.removeValue(forKey: file) != nil else { return }
+                turns.detachImage(named: file.lastPathComponent)
             } else {
                 try StudioImageFiles.deleteSavedImage(file)
                 galleryMutation &+= 1
@@ -391,25 +614,21 @@ extension OfflineStudio {
     /// Plan 11 Runde 04 (B): binding til søgefeltet. Hver ændring bygger
     /// den filtrerede cache forfra med det samme, så listen følger teksten.
     var gallerySearchBinding: Binding<String> {
-        Binding(get: { StudioGalleryQuery.shared.searchText },
-                set: { StudioGalleryQuery.shared.searchText = $0
+        Binding(get: { galleryQuery.searchText },
+                set: { galleryQuery.searchText = $0
                        selectedGalleryImages.removeAll()
                        rebuildGalleryCache() })
     }
 
     /// Plan 11 Runde 04 (B): binding til sorteringsvalget.
     var gallerySortBinding: Binding<StudioGallerySort> {
-        Binding(get: { StudioGalleryQuery.shared.sort },
-                set: { StudioGalleryQuery.shared.sort = $0
+        Binding(get: { galleryQuery.sort },
+                set: { galleryQuery.sort = $0
                        selectedGalleryImages.removeAll()
                        rebuildGalleryCache() })
     }
 
     /// Plan 11 Runde 04 (B): de mest brugte tags som hurtigfilter-chips.
-    /// Ægte mapper findes ikke i datamodellen — StudioImageDetails har kun
-    /// `tags: [String]`, så "Samlinger" er bevidst bygget på tags i stedet
-    /// for en parallel datamodel. Ægte mapper er en Codex-opgave, hvis de
-    /// ønskes senere. Kun tags, der faktisk findes, vises.
     var mostUsedGalleryTags: [String] {
         let details = privateSession ? transientDetails : galleryIndex.details
         var counts: [String: Int] = [:]
@@ -437,7 +656,7 @@ extension OfflineStudio {
                 let destination = try LocalFileStore.safeWriteURL(StudioImageFiles.destination(in: historyFolder),
                                                                   within: historyFolder)
                 try LocalFileStore.writeBytes(result, to: destination, within: historyFolder)
-                var details = sourceDetails
+                var details = sourceDetails.derived(from: file, operation: "Baggrund fjernet")
                 if !details.tags.contains("baggrund fjernet") { details.tags.append("baggrund fjernet") }
                 storeImageDetails(details, for: destination)
                 status = "Ny version uden baggrund er gemt i galleriet. Originalen er uændret."
@@ -454,14 +673,19 @@ extension OfflineStudio {
         let startOfWeek = calendar.dateInterval(of: .weekOfYear, for: now)?.start ?? calendar.startOfDay(for: now)
         let details = privateSession ? transientDetails : galleryIndex.details
         cachedGalleryTags = Array(Set(details.values.flatMap(\.tags))).sorted()
+        galleryFolders = Set(details.values.compactMap(\.folder)).sorted {
+            $0.localizedStandardCompare($1) == .orderedAscending
+        }
+        if !galleryFolder.isEmpty && !galleryFolders.contains(galleryFolder) { galleryFolder = "" }
         // Plan 11 Runde 04 (B): tekstsøgning mod prompt, tags og modelnavn
         // fra sidecar-metadata. Tom søgetekst filtrerer intet fra.
-        let query = StudioGalleryQuery.shared.searchText.trimmingCharacters(in: .whitespacesAndNewlines)
+        let query = galleryQuery.searchText.trimmingCharacters(in: .whitespacesAndNewlines)
         cachedFilteredHistory = history.filter { file in
             let metadata = imageDetails(file)
+            guard galleryFolder.isEmpty || metadata.folder == galleryFolder else { return false }
             guard galleryTag.isEmpty || metadata.tags.contains(galleryTag) else { return false }
             if !query.isEmpty {
-                let fields = [metadata.prompt ?? "", metadata.model ?? ""] + metadata.tags
+                let fields = [metadata.prompt ?? "", metadata.model ?? "", metadata.folder ?? ""] + metadata.tags
                 guard fields.contains(where: { $0.localizedCaseInsensitiveContains(query) }) else { return false }
             }
             switch galleryFilter {
@@ -477,7 +701,7 @@ extension OfflineStudio {
         }
         // Plan 11 Runde 04 (B): sortering af den filtrerede liste.
         // `history` er allerede nyeste først (filnavn faldende).
-        switch StudioGalleryQuery.shared.sort {
+        switch galleryQuery.sort {
         case .newest:
             break
         case .oldest:
@@ -523,6 +747,25 @@ extension OfflineStudio {
                 Text("Op til 16 billeder. De ældste ryddes ved pladsmangel.")
                     .font(.caption).foregroundStyle(palette.secondary)
             }
+            if !galleryFolders.isEmpty {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack {
+                        ForEach([""] + galleryFolders, id: \.self) { name in
+                            Button {
+                                galleryFolder = name
+                                selectedGalleryImages.removeAll()
+                                rebuildGalleryCache()
+                            } label: {
+                                Label(name.isEmpty ? "Alle billeder" : name,
+                                      systemImage: galleryFolder == name ? "folder.fill" : "folder")
+                                    .foregroundStyle(galleryFolder == name ? palette.cyan : palette.secondary)
+                                    .frame(minHeight: 44)
+                            }
+                            .accessibilityAddTraits(galleryFolder == name ? .isSelected : [])
+                        }
+                    }
+                }
+            }
             if studioTypeSize.isAccessibilitySize { galleryFilterPicker.pickerStyle(.menu).frame(minHeight: 44) }
             else { galleryFilterPicker.pickerStyle(.segmented) }
             if !tags.isEmpty {
@@ -538,8 +781,7 @@ extension OfflineStudio {
             .pickerStyle(.menu)
             .frame(minHeight: 44)
             // Plan 11 Runde 04 (B): "Samlinger" som hurtigfiltre over de
-            // mest brugte tags. Tags er samlingerne i den nuværende
-            // datamodel; ægte mapper kræver en modelændring (Codex-opgave).
+            // mest brugte tags. Mapper og tags kan kombineres.
             if !mostUsedGalleryTags.isEmpty {
                 VStack(alignment: .leading, spacing: 6) {
                     Text("Samlinger · dine mest brugte tags").font(.subheadline.bold())
@@ -577,12 +819,13 @@ extension OfflineStudio {
             } else if !privateSession && !galleryHasLoaded {
                 LoadingSkeleton(label: "Åbner billedgalleriet…")
             } else if files.isEmpty {
-                if galleryFilter != .all || !galleryTag.isEmpty || !StudioGalleryQuery.shared.searchText.isEmpty {
+                if galleryFilter != .all || !galleryFolder.isEmpty || !galleryTag.isEmpty || !galleryQuery.searchText.isEmpty {
                     FadedEmptyState(icon: "photo.on.rectangle", title: "Ingen billeder matcher",
                                     detail: "Vis alle billeder for at se resten af galleriet.", actionTitle: "Ryd filtre") {
                         galleryFilter = .all
                         galleryTag = ""
-                        StudioGalleryQuery.shared.searchText = ""
+                        galleryFolder = ""
+                        galleryQuery.searchText = ""
                         rebuildGalleryCache()
                     }
                 } else if palette.theme == .faded {
@@ -686,10 +929,12 @@ extension OfflineStudio {
                 imageActionMenu(file)
             }
         }
-        .padding(8).background(palette.card, in: shape)
+        .padding(palette.theme == .faded && !privateSession ? 3 : 8)
+        .background(palette.theme == .faded && !privateSession ? Color.clear : palette.card, in: shape)
         .overlay {
             shape.strokeBorder(selected ? (palette.theme == .faded ? palette.cyan : palette.lime) : palette.border,
                                lineWidth: selected && palette.theme == .faded ? 2 : 1)
+                .opacity(selected || privateSession || palette.theme != .faded ? 1 : 0)
                 .allowsHitTesting(false)
         }
     }
@@ -729,7 +974,8 @@ extension OfflineStudio {
                     storeImageDetails(info, for: file)
                 }
             }
-            Button("Info og tags", systemImage: "info.circle") {
+            Button("Mappe, info og tags", systemImage: "folder") {
+                galleryFolderDraft = imageDetails(file).folder ?? ""
                 tagsDraft = imageDetails(file).tags.joined(separator: ", ")
                 imageDetailsSheet = StudioImageSheet(url: file)
             }
@@ -799,9 +1045,25 @@ extension OfflineStudio {
                     }
                 }
                 if file.deletingLastPathComponent() == historyFolder || privateImages[file] != nil {
+                    Section("Mappe") {
+                        TextField("Ny eller eksisterende mappe", text: $galleryFolderDraft)
+                            .autocorrectionDisabled()
+                            .onChange(of: galleryFolderDraft) { _, value in
+                                if value.count > 48 { galleryFolderDraft = String(value.prefix(48)) }
+                            }
+                        if !galleryFolders.isEmpty {
+                            Menu("Vælg mappe", systemImage: "folder") {
+                                Button("Uden mappe") { galleryFolderDraft = "" }
+                                ForEach(galleryFolders, id: \.self) { name in
+                                    Button(name) { galleryFolderDraft = name }
+                                }
+                            }
+                        }
+                    }
                     TextField("Tags, adskilt med komma", text: $tagsDraft)
-                    Button("Gem tags") {
+                    Button("Gem") {
                         var updated = details
+                        updated.folder = StudioImageDetails.folderName(galleryFolderDraft)
                         updated.tags = Array(Set(tagsDraft.split(separator: ",").map {
                             String($0.trimmingCharacters(in: .whitespacesAndNewlines).prefix(40))
                         }.filter { !$0.isEmpty })).sorted().prefix(12).map { $0 }
@@ -858,6 +1120,10 @@ extension OfflineStudio {
         negativeImagePrompt = ""
         studioSeed = nil
         tagsDraft = ""
+        galleryFolder = ""
+        galleryFolderDraft = ""
+        galleryFolders = []
+        galleryQuery = StudioGalleryQuery()
         basePhoto = nil
         attachedEditingPhoto = nil
         setReferenceImage(nil)
@@ -904,7 +1170,7 @@ extension OfflineStudio {
                 photosSaving.subtract(selection)
             }
             do {
-                let accepted = try await context.evaluatePolicy(.deviceOwnerAuthenticationWithBiometrics,
+                let accepted = try await context.evaluatePolicy(.deviceOwnerAuthentication,
                                                                  localizedReason: "Godkend kopier af dine billeder i Fotos")
                 guard accepted, isCurrentPrivateSession(sessionID) else { return }
                 let current = PHPhotoLibrary.authorizationStatus(for: .addOnly)

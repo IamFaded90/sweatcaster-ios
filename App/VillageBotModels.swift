@@ -1,3 +1,4 @@
+import CastBrowserFeature
 // Saved bot profiles, sprite previews and the bot library.
 
 import AVFoundation
@@ -449,7 +450,7 @@ struct VillageSpritePhoto: Transferable {
                     }
                     .listRowInsets(rowInsets).listRowSeparator(.hidden).listRowBackground(Color.clear)
                     .swipeActions(edge: .leading, allowsFullSwipe: false) {
-                        Button { chattingBot = bot } label: { Label("Chat", systemImage: "bubble.left") }.tint(palette.lime)
+                        Button { chattingBot = bot } label: { Label("Chat", systemImage: FadedActionSymbol.chat) }.tint(palette.lime)
                     }
                     .swipeActions(edge: .trailing, allowsFullSwipe: false) {
                         Button { editingBot = bot } label: { Label("Redigér", systemImage: "pencil") }.tint(palette.purple)

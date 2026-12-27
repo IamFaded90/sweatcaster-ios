@@ -3,6 +3,14 @@ import XCTest
 @testable import PhoneAgentCore
 
 final class AgentMemoryReviewTests: XCTestCase {
+    func testMemoryNeedsActualContent() {
+        for text in ["det", "det her til senere", "ovenstående", "det sidste"] {
+            XCTAssertFalse(AgentMemoryReview.permitsDirectWrite(text, task: task("Husk \(text).")))
+        }
+        XCTAssertFalse(AgentMemoryReview.permitsDirectWrite("this for later", task: task("Remember this for later")))
+        XCTAssertTrue(AgentMemoryReview.permitsDirectWrite("den her farve hedder indigo", task: task("Husk den her farve hedder indigo.")))
+    }
+
     func testDirectMemoryWriteRequiresAnExplicitMatchingUserStatement() {
         let statement = "Jeg foretrækker cyklen"
         XCTAssertTrue(AgentMemoryReview.permitsDirectWrite(statement, task: task("Husk, at jeg foretrækker cyklen.")))

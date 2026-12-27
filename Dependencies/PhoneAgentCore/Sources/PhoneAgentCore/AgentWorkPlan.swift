@@ -19,6 +19,46 @@ public struct AgentWorkPlan: Codable, Equatable, Sendable {
     var displayOnly: Bool? = nil
     public internal(set) var completionCheck: String? = nil
 
+    // Identify what was requested independently from the dependency graph.
+    // Missing IDs are resolved by the plan, never invented by the model.
+    static let goalRules = """
+    Udpeg kun brugerens udtrykkelige mål i nævnt rækkefølge. Ved ét ønske: ét navn. Spring implicitte forberedelser over her. Vælg også mål når id, bilag eller godkendelse mangler. Spørgsmål om funktioner er tool_help. At finde er søgning, at læse er selve læsningen. At oprette, rette, følge eller ændre en tidsplan er hver sin handling. Gentag aldrig et navn for samme opgave. En konkret henvisning til tidligere data er et mål, men en ubestemt henvisning uden emne skal afklares. Brug receipt_read for en kvittering. Opfølgning er follow_up, ikke en ny påmindelse.
+    """
+
+    // Only local catalog titles belong in the system message. User text travels separately.
+    private static let goalHeader = "Du vælger værktøjer i en dansk chat. Angiv kun nødvendige handlinger i rækkefølge. "
+    static func goalInstructions(_ tools: [AgentToolSpec]) -> String? {
+        let menu = tools.sorted { $0.name < $1.name }
+            .map { $0.name + ": " + String($0.title.prefix(72)) }.joined(separator: "\n")
+        guard !menu.isEmpty, menu.count <= 3_000 else { return nil }
+        return goalHeader + goalRules + " Vælg tom liste ved almindelig samtale, fravalg eller uklar henvisning. "
+            + "Svar med JSON {\"tools\":[...]} uden argumenter.\n" + menu
+    }
+
+    public static func isGoalSelection(_ instructions: String) -> Bool {
+        instructions.hasPrefix(goalHeader + goalRules)
+    }
+
+    // Never install a plan or create an AgentCall from a routing hint.
+    static func goalHints(_ raw: String, allowed: [AgentToolSpec], request: String = "") -> [String]? {
+        guard raw.utf8.count <= 1024, let data = AgentActionValidation.object(raw),
+              data.count == 1, let names = data["tools"] as? [String], names.count <= 5,
+              Set(names).count == names.count, Set(names).isSubset(of: Set(allowed.map(\.name))) else { return nil }
+        // A lookup supplying an ID for a single read is a prerequisite, not
+        // a separate user goal. compactDescriptions includes that source and
+        // the executor still needs a verified ID. Never edit the actual plan.
+        if names.count == 2,
+           let read = allowed.first(where: { $0.name == names[1] }),
+           !read.changesData, !read.approval, read.inputSources == [names[0]],
+           allowed.contains(where: { $0.name == names[0] && !$0.approval && !$0.changesData }),
+           request.range(of: Self.singleRead, options: .regularExpression) != nil {
+            return [read.name]
+        }
+        return names
+    }
+
+    static let singleRead = #"(?i)^\s*(?:(?:kan|vil) du (?:lige )?)?læs\b(?![\s\S]*\b(?:og|derefter|så|først|find|vis|list|søg|åbn|ikke)\b)[^;!?.\n]+[!?.]?\s*$"#
+
     // Adapted from Kilde/01 planFromNotification and /04 continuation rules.
     // Ask for a plan separately. It is never parsed as a call or approval.
     public static let rules = """
@@ -195,8 +235,8 @@ public struct AgentWorkPlan: Codable, Equatable, Sendable {
     static func candidates(_ tools: [AgentToolSpec], task: AgentRecord) -> [AgentToolSpec] {
         let shared = task.hasSharedFile == true || task.filePassageIndex?.isEmpty == false || task.messageNotes != nil
         return tools.filter { tool in
+            guard tool.receiptEligible else { return false }
             switch tool.name {
-            case AgentToolDiscovery.spec.name, "receipt_read": return false
             case "source_read", "source_search": return shared || task.photoInput != nil
             case "card_identity", "card_sales": return task.photoInput != nil
             case "mail_find", "mail_read": return AgentMailEvidence.permitsMailboxAccess(task)

@@ -462,6 +462,7 @@ final class LibraryDetailStore: NSObject, ObservableObject, @preconcurrency WKNa
 // MARK: - Profile content (shared by the front page and profile sheets)
 
 struct LibraryProfileContent: View {
+    @Environment(\.dynamicTypeSize) private var textSize
     @ObservedObject var store: LibraryProfileStore
     @ObservedObject var model: CastAppModel
     let site: LibrarySite
@@ -471,10 +472,10 @@ struct LibraryProfileContent: View {
         Group {
             switch store.state {
             case .idle, .loading:
-                HStack(spacing: Style.small) {
-                    ProgressView()
-                    Text("Henter " + site.name + "…").font(Style.body).foregroundStyle(Style.muted)
+                ProgressView {
+                    Text("Henter " + site.name + ".").font(Style.body).foregroundStyle(Style.muted)
                 }
+                .accessibilityElement(children: .combine)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(.vertical, Style.small)
             case .failed:
@@ -482,7 +483,10 @@ struct LibraryProfileContent: View {
                     Text(site.name + " kunne ikke hentes").font(Style.title)
                     Text("Forsiden kræver JavaScript og forbindelse. Du kan åbne sitet direkte i browseren i stedet.")
                         .font(Style.body).foregroundStyle(Style.muted)
-                    HStack(spacing: Style.small) {
+                    let actions = textSize.isAccessibilitySize
+                        ? AnyLayout(VStackLayout(alignment: .leading, spacing: Style.small))
+                        : AnyLayout(HStackLayout(spacing: Style.small))
+                    actions {
                         Button("Prøv igen") { store.reload() }
                             .buttonStyle(.bordered)
                         Button("Åbn i browser") { model.open(BrowserLink(title: site.name, url: site.home.absoluteString)) }

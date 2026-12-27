@@ -16,6 +16,8 @@ struct GamingClipChat: View {
     @State private var highlightPlayer: AVPlayer?
     @State private var highlightItemStatus: AVPlayerItem.Status = .unknown
     @State private var openedHighlights = false
+    @State private var restoredPlan = false
+    @State private var pendingPlanSave: Task<Void, Never>?
     @State private var showModels = false
     @State private var listening: Task<Void, Never>?
     @State private var playsOriginal = false
@@ -136,6 +138,10 @@ struct GamingClipChat: View {
                   range.duration.seconds >= 0.1, !Task.isCancelled else { return }
             clipFrameRate = (try? await track.load(.nominalFrameRate)) ?? 0
             sourceRange = range
+            if !restoredPlan {
+                audio.restoreMusic(clip)
+                restoredPlan = true
+            }
             // Plan 11 (05B): gendan den autosavede chat-plan som startplan
             // i stedet for en tom plan, når chatten åbnes igen.
             if editor.plan == nil, let savedPlan = clip.chatPlan {
@@ -173,14 +179,11 @@ struct GamingClipChat: View {
                     fields: [.init(name: "duration", value: String(saved.duration))]))
             }
         }
-        .onChange(of: audio.mix) { _, value in editor.updateAudio(value) }
-        // Plan 11 (05B): autosave af chat-planen på klippet, debounced
-        // ca. 1 sekund, så planen overlever lukning af chatten.
-        // GamingAudioMix-musikvalget er en separat type og autosaves
-        // bevidst ikke her (se BYGGELOG 05B).
-        .onReceive(editor.$plan.debounce(for: .seconds(1), scheduler: RunLoop.main)) { newPlan in
-            Task { await GamingClipLibrary.shared.setChatPlan(newPlan, for: clip) }
+        .onChange(of: audio.mix) { _, value in
+            editor.updateAudio(value)
+            schedulePlanSave()
         }
+        .onChange(of: editor.plan) { _, _ in schedulePlanSave() }
         .onChange(of: showSound) { _, _ in
             pauseClipPlayback()
             audio.stopPreview()
@@ -190,13 +193,29 @@ struct GamingClipChat: View {
         }
         .onChange(of: phase) { _, value in
             if value == .background {
+                schedulePlanSave(immediate: true)
                 editor.enteredBackground()
                 listening?.cancel(); dictation.stop(); pauseClipPlayback(); audio.leave()
             } else if value == .active {
                 editor.reviewWhenActive()
             }
         }
-        .onDisappear { editor.cancel(); listening?.cancel(); dictation.stop(); pauseClipPlayback(); audio.leave() }
+        .onDisappear { schedulePlanSave(immediate: true); editor.cancel(); listening?.cancel(); dictation.stop(); pauseClipPlayback(); audio.leave() }
+    }
+
+    private func schedulePlanSave(immediate: Bool = false) {
+        guard restoredPlan else { return }
+        pendingPlanSave?.cancel()
+        let plan = editor.plan
+        let track = audio.chatMusic
+        let file = audio.mix.music
+        pendingPlanSave = Task { @MainActor [audio] in
+            if !immediate { try? await Task.sleep(for: .milliseconds(500)) }
+            guard !Task.isCancelled else { return }
+            // Keep the scratch-file owner alive until storage finishes copying.
+            defer { withExtendedLifetime(audio) {} }
+            await GamingClipLibrary.shared.setChatPlan(plan, for: clip, music: track, source: file)
+        }
     }
 
     private func previewComparison(_ preview: URL, plan: GamingEditPlan, range: CMTimeRange) -> some View {

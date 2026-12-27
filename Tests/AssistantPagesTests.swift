@@ -7,6 +7,29 @@ import PhoneAgentCore
 
 @MainActor
 final class AssistantPagesTests: XCTestCase {
+    func testParcelFollowRequiresLiveStatusForThisTaskAndAccount() throws {
+        var task = AgentRecord(owner: UUID(), goal: "Følg min pakke.", model: "fixture")
+        let other = AgentRecord(owner: UUID(), goal: task.goal, model: "fixture")
+        let call = AgentCall(tool: "parcel_status", input: "{}")
+        task.calls.append(call)
+        task.receipts.append(AgentReceipt(call: call, output: #"{"accountID":"shop","trackingID":"123"}"#,
+                                          verified: true))
+        var fields = ["receiptID": call.id.uuidString, "accountID": "shop", "trackingID": "123"]
+        XCTAssertNoThrow(try PhoneAgentTools.parcelReceipt(fields, task: task))
+        XCTAssertThrowsError(try PhoneAgentTools.parcelReceipt(fields, task: other))
+        task.revisionReceiptStart = task.receipts.count
+        XCTAssertThrowsError(try PhoneAgentTools.parcelReceipt(fields, task: task))
+        task.revisionReceiptStart = nil
+        fields["accountID"] = "work"
+        XCTAssertThrowsError(try PhoneAgentTools.parcelReceipt(fields, task: task))
+        fields["accountID"] = "shop"
+        task.deletedResults.insert(call.id)
+        XCTAssertThrowsError(try PhoneAgentTools.parcelReceipt(fields, task: task))
+        task.deletedResults.remove(call.id)
+        task.receipts = [AgentReceipt(call: call, output: "{}", verified: true)]
+        XCTAssertThrowsError(try PhoneAgentTools.parcelReceipt(["receiptID": call.id.uuidString], task: task))
+    }
+
     func testLocalClockSkipsWeekendsAndDoesNotRunTwiceOnClockChange() throws {
         let dates = ISO8601DateFormatter()
         func date(_ string: String) throws -> Date { try XCTUnwrap(dates.date(from: string)) }

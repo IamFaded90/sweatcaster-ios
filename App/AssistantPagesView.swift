@@ -390,6 +390,13 @@ import SwiftUI
                         Label("Senest gennemført \(success.formatted(date: .abbreviated, time: .shortened))", systemImage: "checkmark.circle")
                             .font(.subheadline)
                     }
+                    if !updating, !page.refreshing, let due = page.nextRunAt, due <= Date() {
+                        let busy = LocalCompute.isRunning || LocalCompute.queuedCount > 0
+                        let access = PhoneAgentToolAccess.allowed("set_page_schedule", owner: page.owner)
+                        let reason = !access ? "AI’en mangler adgang." : (busy ? "Telefonen er optaget." : "Afventer næste kontrol.")
+                        Label(reason + " Viser senest gemte indhold.", systemImage: "clock")
+                            .font(.subheadline)
+                    }
                     if updating || page.refreshing {
                         ProgressView("Opdaterer…").accessibilityAddTraits(.updatesFrequently)
                     } else {

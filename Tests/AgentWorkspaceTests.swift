@@ -3,6 +3,29 @@ import XCTest
 @testable import SweatCaster
 
 final class AgentWorkspaceTests: XCTestCase {
+    func testGroupedExcerptsStayWithTheirOwnerAndRefreshAfterEdit() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let owner = UUID()
+        let store = AgentWorkspace(botID: owner, root: root)
+        let first = try store.addFile(name: "Første", text: "Kort tekst")
+        let second = try store.addFile(name: "Anden", text: String(repeating: "ø", count: 10_000) + "privat")
+        let reader = AgentWorkspace.ReadSession(store)
+        async let a = reader.excerpt(owner: owner, id: first.id)
+        async let b = reader.excerpt(owner: owner, id: second.id)
+        let (one, two) = try await (a, b)
+        XCTAssertEqual(one, "Fil \(first.id) · Første\nKort tekst")
+        XCTAssertTrue(two?.contains("[Uddrag") == true)
+        XCTAssertFalse(two?.contains("privat") == true)
+        do {
+            _ = try await reader.excerpt(owner: UUID(), id: first.id)
+            XCTFail("En anden bot må ikke læse filen")
+        } catch AgentWorkspace.Failure.invalid {}
+        try store.edit { $0.files.removeAll() }
+        let removed = try await reader.excerpt(owner: owner, id: first.id)
+        XCTAssertNil(removed)
+    }
+
     func testBrowserRetryKeepsSavedJobIdentityAndLeavesOtherJobsAlone() throws {
         try withStore { store in
             let original = try store.beginBrowser("Se åbningstiderne")

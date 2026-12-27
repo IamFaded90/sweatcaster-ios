@@ -3,6 +3,97 @@ import XCTest
 @testable import CastBrowserFeature
 
 final class CastMediaRouteTests: XCTestCase {
+    // Synthetic transport. No Cast context, TV, network or media.
+    private struct PickerProbe {
+        var picker = CastTVChoice<String>()
+        var attempt = UUID()
+        var sent: UUID?
+        var commands: [String] = []
+
+        mutating func choose(at date: Date) {
+            attempt = UUID()
+            sent = nil
+            picker.pending = .init(video: "test", position: 42, attempt: attempt, created: date)
+        }
+
+        mutating func timer(_ tick: Date, now: Date) {
+            guard let choice = picker.take(attempt: attempt, tick: tick, now: now) else { return }
+            complete(choice.attempt)
+        }
+
+        mutating func complete(_ captured: UUID) {
+            guard attempt == captured else { return }
+            sent = captured
+            commands.append("LOAD")
+        }
+    }
+
+    func testPickerDoesNotAutoplayAfterBackgroundAndRequiresNewChoice() {
+        let start = Date(timeIntervalSince1970: 1000)
+        for delay in [30.0, 119.0] {
+            var probe = PickerProbe()
+            probe.choose(at: start)
+            let old = probe.attempt
+            XCTAssertTrue(probe.picker.interrupt(attempt: &probe.attempt, sent: nil, preparing: false))
+            let back = start.addingTimeInterval(delay)
+            probe.timer(start.addingTimeInterval(1), now: back)
+            probe.timer(back, now: back)
+            probe.complete(old)
+            XCTAssertNil(probe.picker.pending)
+            XCTAssertEqual(probe.commands, [])
+
+            let fresh = back.addingTimeInterval(1)
+            probe.choose(at: fresh)
+            probe.complete(old)
+            probe.timer(back, now: fresh)
+            XCTAssertEqual(probe.commands, [])
+            probe.timer(fresh, now: fresh)
+            probe.timer(fresh, now: fresh)
+            XCTAssertEqual(probe.commands, ["LOAD"])
+        }
+    }
+
+    func testPickerInterruptDuringPreparationPreservesAlreadySentSession() throws {
+        let start = Date(timeIntervalSince1970: 1000)
+        var probe = PickerProbe()
+        probe.choose(at: start)
+        let taken = try XCTUnwrap(probe.picker.take(attempt: probe.attempt, tick: start, now: start))
+        XCTAssertEqual(taken.position, 42)
+        XCTAssertTrue(probe.picker.interrupt(attempt: &probe.attempt, sent: nil, preparing: true))
+        probe.complete(taken.attempt)
+        XCTAssertEqual(probe.commands, [])
+        probe.choose(at: start)
+        probe.timer(start, now: start)
+        let active = probe.attempt
+        XCTAssertFalse(probe.picker.interrupt(attempt: &probe.attempt, sent: active, preparing: true))
+        XCTAssertEqual(probe.attempt, active)
+        XCTAssertEqual(probe.sent, active)
+        XCTAssertEqual(probe.commands, ["LOAD"])
+    }
+
+    func testReturnRequiresSameReceiverMovieQueueItemAndAttempt() {
+        let first = NSObject(), second = NSObject()
+        let token = UUID()
+        func target(_ device: NSObject, media: Int = 4, item: UInt = 7, content: String = "film",
+                    attempt: UUID? = nil, route: CastMediaRoute = .direct) -> CastReturnTarget {
+            CastReturnTarget(token: attempt ?? token,
+                             source: .init(session: ObjectIdentifier(device), mediaID: media, itemID: item,
+                                           title: "Film", contentID: content, subtitles: nil), route: route)
+        }
+        let expected = target(first)
+        XCTAssertTrue(expected.matches(target(first)))
+        XCTAssertFalse(expected.matches(nil))
+        XCTAssertFalse(expected.matches(target(second)))
+        XCTAssertFalse(expected.matches(target(first, media: 5)))
+        XCTAssertFalse(expected.matches(target(first, item: 8)))
+        XCTAssertFalse(expected.matches(target(first, content: "different")))
+        XCTAssertFalse(expected.matches(target(first, attempt: UUID())))
+        XCTAssertFalse(expected.matches(target(first, route: .phone)))
+        XCTAssertEqual(CastResumePoint.confirmedTime(0, duration: 600), 0)
+        XCTAssertEqual(CastResumePoint.confirmedTime(12, duration: 600), 12)
+        XCTAssertNil(CastResumePoint.confirmedTime(.nan, duration: 600))
+    }
+
     func testPCSwitchReadsVariantAndRealSegmentFromSameRelay() async throws {
         let root = URL(string: "http://192.168.1.4:8000/session/key/")!
         let master = root.appendingPathComponent("master"), variant = root.appendingPathComponent("video")

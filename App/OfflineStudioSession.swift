@@ -320,6 +320,8 @@ extension OfflineStudio {
         if privateSession {
             removeTemporaryStudioImages()
             imagePrompt = ""
+            homeReferenceItem = nil; loadingHomeReference = false; importReferenceFile = false
+            customStyleName = ""; customStyleAddition = ""; builderMotif = ""; builderLight = ""; builderAngle = ""
             sentChatPhotos.removeAll()
             imageRevision = nil
             attachedChatPhoto = nil
@@ -400,6 +402,8 @@ extension OfflineStudio {
         privateReplyIssues.removeAll()
         prompt = ""
         imagePrompt = ""
+        homeReferenceItem = nil; loadingHomeReference = false; importReferenceFile = false
+        customStyleName = ""; customStyleAddition = ""; builderMotif = ""; builderLight = ""; builderAngle = ""
         negativeImagePrompt = ""
         answer = ""
         status = ""
@@ -410,8 +414,8 @@ extension OfflineStudio {
     func authenticate() {
         guard !imageOnly, !sessionUnlocked, !authenticating, studioPhase == .active else { return }
         let context = LAContext()
-        guard context.canEvaluatePolicy(.deviceOwnerAuthenticationWithBiometrics, error: nil) else {
-            status = "Slå Face ID eller Touch ID til på telefonen for at åbne studiet."
+        guard context.canEvaluatePolicy(.deviceOwnerAuthentication, error: nil) else {
+            status = "Indstil en kode på din iPhone for at åbne studiet."
             return
         }
         authenticating = true
@@ -424,7 +428,7 @@ extension OfflineStudio {
                 }
             }
             do {
-                let accepted = try await context.evaluatePolicy(.deviceOwnerAuthenticationWithBiometrics,
+                let accepted = try await context.evaluatePolicy(.deviceOwnerAuthentication,
                                                                 localizedReason: "Lås FadedAI-studiet op")
                 guard studioAuthentication === context else { return }
                 sessionUnlocked = accepted

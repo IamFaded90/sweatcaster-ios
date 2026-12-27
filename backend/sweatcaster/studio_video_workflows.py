@@ -115,7 +115,23 @@ def _wan_vace_control(graph, stills, size):
     return {"control_video": images, "control_masks": masks, "reference_image": anchors[0]}
 
 
-def workflow(mode, prompt, photos, job_id, seed, *, frame_count=None, dimensions=None, studio=False):
+def sampler_profile(mode):
+    # Return the values the actual studio recipe uses, including checkpoint fallbacks.
+    if mode.distilled:
+        return {"steps": 8, "cfg": 1.0, "adjustable": False}
+    transition = mode.id == "wan-frames" and not mode.vace
+    if mode.id.startswith("ltx-"):
+        steps, cfg = 20, 3.0
+    elif mode.id.startswith(("wan-", "wan22-")):
+        steps = 20 if mode.hybrid or transition else 30 if mode.vace else 24
+        cfg = 5.0 if mode.hybrid else 3.0 if transition else 6.0
+    else:
+        steps, cfg = 20, 6.0
+    return {"steps": steps, "cfg": cfg, "adjustable": True}
+
+
+def workflow(mode, prompt, photos, job_id, seed, *, frame_count=None, dimensions=None, studio=False,
+             sampling_steps=None, sampling_cfg=None):
     graph = {}
     ltx = mode.id.startswith("ltx-")
     wan = mode.id.startswith(("wan-", "wan22-"))
@@ -218,6 +234,13 @@ def workflow(mode, prompt, photos, job_id, seed, *, frame_count=None, dimensions
         sample = _node(graph, "sample", "KSampler", model=["ADE_AnimateDiffLoaderGen1", 0],
                        positive=positive, negative=negative, latent_image=latent, seed=seed,
                        steps=20, cfg=6.0, sampler_name="euler", scheduler="normal", denoise=0.58)
+    if sampling_steps is not None or sampling_cfg is not None:
+        if not studio or not sampler_profile(mode)["adjustable"]:
+            raise ValueError("Sampler controls are fixed for this recipe")
+        if sampling_steps is not None:
+            graph["sigmas" if ltx else "sample"]["inputs"]["steps"] = sampling_steps
+        if sampling_cfg is not None:
+            graph["sample"]["inputs"]["cfg"] = sampling_cfg
     if wan or ltx:
         if mode.vace and stills:
             sample = _node(graph, "trim", "TrimVideoLatent", samples=sample, trim_amount=["reference", 3])

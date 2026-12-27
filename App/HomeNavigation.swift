@@ -1,3 +1,4 @@
+import CastBrowserFeature
 import SwiftUI
 import UIKit
 import PhoneAgentCore
@@ -29,7 +30,16 @@ extension Home {
 
     var spacesBar: some View {
         VStack(spacing: 6) {
-            if !privateStudioPresented && space != .notes {
+            // Hold C (Plan 11 Chat): rækken vises også i chat (.notes), så
+            // musikafspilleren ikke forsvinder, mens man chatter. Det er
+            // sikkert, fordi spacesBar ikke er et overlay: i
+            // HomeView.homeContent er den et VStack-led UNDER TabView'en og
+            // reserverer sin egen layouthøjde, så chatindhold/composer
+            // rykker op i stedet for at blive dækket. Ved åbent tastatur
+            // skjuler FadedDockKeyboardVisibility hele bjælken.
+            // FadedWorkDockEntry nedenfor er fortsat skjult i chat via sin
+            // egen betingelse — chatten har sine egne opgavekontroller.
+            if !privateStudioPresented {
                 HStack(spacing: 5) {
                     if space != .music { MusicMiniPlayer { selectSpace(.music) } }
                     SongActivityLink(api: studioAPI, compact: true).fixedSize(horizontal: true, vertical: false)
@@ -179,8 +189,8 @@ extension Home {
     private func spaceIcon(_ item: Space) -> String {
         switch item {
         case .brain: "house.fill"
-        case .resume: "tray.full"
-        case .notes: "bubble.left.fill"
+        case .resume: FadedActionSymbol.work
+        case .notes: FadedActionSymbol.chat
         case .privateChat: "lock.shield.fill"
         case .gallery: "play.rectangle.fill"
         case .tasks: "person.2.fill"
@@ -429,6 +439,7 @@ struct DeferredHomeTab: View {
                 Color.clear
             }
         }
+        .fadedWallpaperPaused(!isSelected)
         .background { FadedTabOverflowNavigation() }
         .onChange(of: isSelected, initial: true) {
             if isSelected && keepAlive { hasOpened = true }
@@ -559,7 +570,7 @@ private struct FadedMoreScreen: View {
                     }
                 }
                 Section("Alle funktioner") {
-                    row("Arbejde", "Opgaver og gemte resultater", "tray.full", .work)
+                    row("Arbejde", "Opgaver og gemte resultater", FadedActionSymbol.work, .work)
                     row("Agenter", "Åbn agenternes arbejdsrum", "person.2", .agents)
                     link("Skab", "Billeder, video, musik og klip", "sparkles", .creativeStudio)
                     row("Forbindelser", "Konti, apps og integrationer", "link", .connections)
@@ -576,7 +587,7 @@ private struct FadedMoreScreen: View {
                 Section("Mit arbejde") {
                     row("Arkade", "Find spil og åbn dit bibliotek", "gamecontroller", .arcade)
                     row("Klip", "Rediger og eksportér", "scissors", .clips)
-                    row("Chat", "Fortsæt samtalen", "bubble.left", .chat)
+                    row("Chat", "Fortsæt samtalen", FadedActionSymbol.chat, .chat)
                     row("Landsbyen", "Besøg dine AI’er", "house.lodge", .village)
                 }
                 Section("Overblik og kontrol") {
@@ -749,7 +760,7 @@ private struct FadedMoreScreen: View {
 
     private var powerActions: [V0PowerHubView.Action] {
         let destinations: [(String, String, String, FadedMoreDestination)] = [
-            ("chat", "Chat", "bubble.left", .chat),
+            ("chat", "Chat", FadedActionSymbol.chat, .chat),
             ("code", "Code Bot", "terminal", .code),
             ("village", "Agenter og landsby", "person.2", .village),
             ("video", "Video Studio", "film", .video),

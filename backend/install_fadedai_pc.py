@@ -57,7 +57,13 @@ def stage_image_launcher(root: Path):
     original = read_source(path, folder)
     updated = (Path(__file__).parent / path.name).read_bytes()
     compile(updated, str(path), "exec")
-    return {path: (original, updated)} if updated != original else {}
+    plan = {path: (original, updated)} if updated != original else {}
+    helper = folder / "start_animatediff.ps1"
+    old = read_source(helper, folder)
+    new = (Path(__file__).parent.parent / "tools" / helper.name).read_bytes()
+    if old != new:
+        plan[helper] = (old, new)
+    return plan
 
 
 def install_roest_location(package: Path, root: Path) -> None:
@@ -128,7 +134,7 @@ def install(root: Path, *, apply: bool = True) -> list[Path]:
     for path, (original, _) in changes.items():
         if read_source(path, path.parent) != original:
             raise ValueError(f"Checkpoint changed during update: {path.name}.")
-        backup = path.with_suffix(".py.before-fadedai-update")
+        backup = path.with_name(path.name + ".before-fadedai-update")
         if original is not None and read_source(backup, path.parent) is None:
             atomic_write(backup, original)
 

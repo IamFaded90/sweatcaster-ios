@@ -4,6 +4,23 @@ import XCTest
 @testable import SweatCaster
 
 extension ContractTests {
+    func testModeDraftRespectsCurrentPCVideoCapabilities() throws {
+        let draft = StudioVideoModeDraft(prompt: "Bølger", seed: "100", steps: 17,
+                                         cfg: 4.5, preview: true, aspect: "wide")
+        let old = try JSONDecoder().decode(PCStudioVideoCatalog.Mode.self, from: Data(
+            #"{"id":"wan-image","title":"Wan","photos":1,"ready":true,"missing":[]}"#.utf8))
+        XCTAssertEqual(draft.compatible(with: old, customAspect: false), StudioVideoModeDraft(prompt: "Bølger"))
+        var fixed = old
+        fixed.sampling = .init(steps: 8, cfg: 1.0, adjustable: false)
+        XCTAssertEqual(draft.compatible(with: fixed, customAspect: true),
+                       StudioVideoModeDraft(prompt: "Bølger", seed: "100", aspect: "wide"))
+        var adjustable = old
+        adjustable.sampling = .init(steps: 20, cfg: 5.0, adjustable: true)
+        var expected = draft
+        expected.preview = false
+        XCTAssertEqual(draft.compatible(with: adjustable, customAspect: true), expected)
+    }
+
     func testPCVideoJobsAllowOlderBackendsAndShowConfirmedPhases() throws {
         let old = try JSONDecoder().decode(PCStudioVideoJob.self, from: Data(
             #"{"id":"job","mode":"ltx-text","state":"working","createdAt":10}"#.utf8))
@@ -348,6 +365,25 @@ extension ContractTests {
             model: "test", imageModel: "photo", idleMinutes: 5, images: ["billede.png": generated],
             details: ["billede.png": StudioImageDetails(favorite: true)], photos: [turn.id: photo])
         let bytes = [photo: Data([1]), generated: Data([2])]
+        // Migration of a legacy index and its plaintext attachments.
+        try files.createDirectory(at: session, withIntermediateDirectories: true)
+        let indexURL = session.appendingPathComponent("session.json")
+        let photoURL = session.appendingPathComponent(photo.uuidString)
+        try JSONEncoder().encode(state).write(to: indexURL)
+        for (id, data) in bytes { try data.write(to: session.appendingPathComponent(id.uuidString)) }
+        XCTAssertEqual(try archive.load()?.1, bytes)
+        let encryptedIndex = try Data(contentsOf: indexURL)
+        XCTAssertNil(encryptedIndex.range(of: Data("Kladde".utf8)))
+        let encryptedPhoto = try Data(contentsOf: photoURL)
+        XCTAssertNotEqual(encryptedPhoto, bytes[photo])
+        try Data(contentsOf: session.appendingPathComponent(generated.uuidString)).write(to: photoURL)
+        XCTAssertThrowsError(try archive.load())
+        try encryptedPhoto.write(to: photoURL)
+        var alteredIndex = encryptedIndex
+        alteredIndex[alteredIndex.count - 1] ^= 1
+        try alteredIndex.write(to: indexURL)
+        XCTAssertThrowsError(try archive.load())
+        try encryptedIndex.write(to: indexURL)
         try archive.save(state, bytes: bytes)
         let (loaded, assets) = try XCTUnwrap(PrivateStudioArchive(root: session).load())
         XCTAssertEqual(loaded.turns.first?.id, turn.id)
@@ -1342,5 +1378,30 @@ extension ContractTests {
         XCTAssertThrowsError(try TeamBotNotebookStore.readSOP(sop))
         let store = TeamBotNotebookStore(botID: UUID(), support: folder)
         XCTAssertThrowsError(try store.save(.init(id: UUID(), title: "Tom", steps: ["  "], sop: nil)))
+    }
+}
+
+extension ContractTests {
+    @MainActor func testVideoSettingsKeepSeedBoundsAndResolution() throws {
+        var settings = PhoneVideoStudio.Settings()
+        for seed in [Int64(-1), 0, 1, 4294967295, 4294967296, Int64.max] {
+            settings.seed = seed
+            XCTAssertEqual(settings.valid(fast: true), seed > 0)
+            XCTAssertEqual(settings.valid(fast: false), seed > 0 && seed <= Int64(UInt32.max))
+        }
+        settings.seed = 123
+        settings.portrait = true
+        settings.compact = true
+        XCTAssertEqual(settings.width, 256)
+        XCTAssertEqual(settings.height, 384)
+        let item = PhoneVideoStudio.ResultContext(filename: "clip.mp4", prompt: "Test", seed: 123,
+                                                  engineID: "wan", frames: 33, settings: settings)
+        let value = try JSONDecoder().decode(PhoneVideoStudio.ResultContext.self, from: JSONEncoder().encode(item))
+        XCTAssertEqual(value.settings, settings)
+        XCTAssertEqual(value.seed, 123)
+        let old = try JSONDecoder().decode(PhoneVideoStudio.ResultContext.self,
+            from: Data(#"{"filename":"old.mp4","prompt":"Test","seed":44}"#.utf8))
+        XCTAssertNil(old.settings)
+        XCTAssertEqual(old.seed, 44)
     }
 }

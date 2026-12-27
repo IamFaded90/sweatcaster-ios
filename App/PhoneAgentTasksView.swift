@@ -373,7 +373,9 @@ import UIKit
                 }
                 if task.state == .awaitingApproval, let call = task.pending, agent.queuedMessages[id]?.kind != .correction {
                     Section("Denne handling kræver dit ja") {
-                        Text(PhoneAgentTools.specs.first { $0.name == call.tool }?.title ?? call.tool)
+                        Label(PhoneAgentTools.specs.first { $0.name == call.tool }?.title ?? call.tool,
+                              systemImage: "hand.raised.fill").font(.headline).foregroundStyle(palette.cyan)
+                        Text(approvalEffect(call.tool)).font(.subheadline)
                         if ["create_page", "update_page"].contains(call.tool),
                            let proposal = try? AssistantPageTools.decode(AssistantPageTools.Update.self, call.input) {
                             PhonePageApproval(proposal: proposal, raw: call.input)
@@ -601,6 +603,19 @@ import UIKit
         let history = agent.records.filter { $0.id != id && eligible($0) }.map(trace)
         guard let suggestion = AgentSkillLibrary.suggestMethod(trace(task), owner: owner, history: history) else { return nil }
         return WorkflowSource(id: task.id, revision: task.revision, suggestion: suggestion)
+    }
+
+    private func approvalEffect(_ tool: String) -> String {
+        switch tool {
+        case "calendar_create": "Et ja opretter aftalen i kalenderen på den viste konto."
+        case "reminder_create": "Et ja gemmer påmindelsen på den viste liste."
+        case "parcel_follow": "Et ja starter overvågning af pakken under Hold øje."
+        case "follow_up": "Et ja planlægger en opfølgning i appen på det viste tidspunkt."
+        case "create_page": "Et ja gemmer en ny side i FadedAI."
+        case "update_page": "Et ja ændrer indholdet på den valgte side."
+        case "set_page_schedule": "Et ja ændrer sidens automatiske opdateringer."
+        default: "Et ja giver agenten lov til at udføre den viste handling."
+        }
     }
 
     @ViewBuilder private func approvalDetails(_ input: String) -> some View {
@@ -2883,9 +2898,9 @@ import UIKit
                     }
                     PhoneTaskPageResult(task: task, owner: owner)
                     PhoneWebEvidenceList(task: task, owner: owner)
-                    if !task.stages.isEmpty && (task.state != .completed || task.stages.count > 1 || showsToolActivity) {
-                        PhoneRouteProgress(task: task)
-                    }
+                    // Plan/status vises af ChatAgentPlanCard i chattråden
+                    // (ChatComponents.swift) på task.workTimeline.
+                    // PhoneRouteProgress bruges fortsat i opgavedetaljen.
                     if (task.state == .completed || task.state == .needsHelp),
                        (task.hasSharedFile == true || task.receipts.contains(where: { $0.tool == "workspace_read" && $0.verified })),
                        task.readOnlyTurn != true, task.deletedResults.isEmpty,
@@ -2910,9 +2925,6 @@ import UIKit
                         Label(task.message, systemImage: task.state == .awaitingApproval ? "hand.raised" : "checklist")
                             .frame(minHeight: 44)
                     }.buttonStyle(.plain)
-                }
-                if liveAnswer, agent.queuedMessages[id]?.kind != .correction {
-                    PhoneStepActions(task: task)
                 }
                 if liveAnswer && (!separateTaskButton || task.state != .completed) {
                     Text("Senest registreret " + task.updated.formatted()).font(.caption).foregroundStyle(.secondary)
