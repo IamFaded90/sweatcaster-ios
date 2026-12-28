@@ -715,9 +715,9 @@ struct ArcadeAskView: View {
     let snapshot: UIImage?
     let resume: () -> Void
 
-    @State private var question = ""
-    @State private var answer = ""
-    @State private var busy = false
+    @SwiftUI.State private var question = ""
+    @SwiftUI.State private var answer = ""
+    @SwiftUI.State private var busy = false
 
     private static let spoilerFreeInstruction = "Afslør ikke slutninger eller overraskelser i spillet. Vær konkret, svar på dansk og hold svaret kort."
 
