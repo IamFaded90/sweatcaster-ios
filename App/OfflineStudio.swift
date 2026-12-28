@@ -359,7 +359,13 @@ struct OfflineStudio: View {
             }
     }
 
-    private var studioChrome: some View {
+    private var studioScreenTitle: String {
+        if usesMuseImageBoard { return "" }
+        if ephemeralOnly { return imageOnly ? "Lumi · iPhone" : "Privat chat" }
+        return sessionUnlocked ? studioPage.title : "Privat område"
+    }
+
+    private var studioNavigationSurface: some View {
         // Keep concrete view types shallow at presentation boundaries. Building the
         // full nested type here exhausted the Swift runtime stack on iPhone.
         AnyView(studioContent)
@@ -368,9 +374,13 @@ struct OfflineStudio: View {
                 if palette.theme == .faded && !privateSession && studioPage != .chat { StudioMuseBoard.background.ignoresSafeArea() }
                 else { FadedBackground(variant: privateSession ? .privateChat : .studio) }
             }
-            .navigationTitle(usesMuseImageBoard ? "" : (ephemeralOnly ? (imageOnly ? "Lumi · iPhone" : "Privat chat") : (sessionUnlocked ? studioPage.title : "Privat område")))
+            .navigationTitle(studioScreenTitle)
             .navigationBarTitleDisplayMode(.inline)
             .toolbarBackground(.hidden, for: .navigationBar)
+    }
+
+    private var studioReloadFeedback: some View {
+        studioNavigationSurface
             .overlay(alignment: .top) {
                 if reloadNotice && sessionUnlocked {
                     Text("Lokal model genindlæst for at spare hukommelse")
@@ -390,6 +400,10 @@ struct OfflineStudio: View {
                 do { try await Task.sleep(for: .seconds(4)) } catch { return }
                 reloadNotice = false
             }
+    }
+
+    private var studioHapticFeedback: some View {
+        studioReloadFeedback
             .task(id: sessionUnlocked && task != nil && studioHaptics && studioPhase == .active) {
                 guard sessionUnlocked, task != nil, studioHaptics, studioPhase == .active else { return }
                 let feedback = UIImpactFeedbackGenerator(style: .soft)
@@ -399,61 +413,68 @@ struct OfflineStudio: View {
                 }
             }
             .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                if !showStudioSettings {
-                    if privateSession && !imageOnly {
-                        ToolbarItem(placement: .principal) {
-                            HStack(spacing: 7) {
-                                Image(systemName: "lock").foregroundStyle(palette.iris).accessibilityHidden(true)
-                                Text("Privat chat").font(.title3.bold()).lineLimit(1).minimumScaleFactor(0.75)
-                            }
-                            .accessibilityAddTraits(.isHeader)
-                        }
+    }
+
+    private var studioChrome: some View {
+        studioHapticFeedback
+            .toolbar { studioToolbar }
+    }
+
+    @ToolbarContentBuilder
+    private var studioToolbar: some ToolbarContent {
+        if !showStudioSettings {
+            if privateSession && !imageOnly {
+                ToolbarItem(placement: .principal) {
+                    HStack(spacing: 7) {
+                        Image(systemName: "lock").foregroundStyle(palette.iris).accessibilityHidden(true)
+                        Text("Privat chat").font(.title3.bold()).lineLimit(1).minimumScaleFactor(0.75)
                     }
-                    ToolbarItem(placement: .topBarLeading) {
-                        Button("Tilbage", systemImage: "chevron.left") {
-                            if privateSession && !imageOnly && sessionUnlocked {
-                                confirmPrivateStudioExit = true
-                            } else {
-                                leaveStudio()
-                            }
-                        }
-                    }
-                    if sessionUnlocked && studioPage == .chat {
-                        ToolbarItem(placement: .topBarTrailing) {
-                            HStack(spacing: 8) {
-                                Menu("Samtale og indstillinger", systemImage: "slider.horizontal.3") {
-                                    if privateSession, !imageOnly {
-                                        Button("Søg i samtalen", systemImage: "magnifyingglass") {
-                                            if canShowStudio { conversationSearch.presented = true }
-                                        }.disabled(currentBotTurns.isEmpty || task != nil)
-                                    }
-                                    Button("Ny samtale", systemImage: "square.and.pencil") {
-                                        if !hasConversationToClear { newPrivateConversation() }
-                                        else { confirmNewConversation = true }
-                                    }.disabled(task != nil || privateArchiveBlocked)
-                                    Button("Indstillinger", systemImage: "slider.horizontal.3") { showStudioSettings = true }
-                                    if privateSession {
-                                        Divider()
-                                        Button("Ryd session", systemImage: "trash", role: .destructive) {
-                                            panicDeletesDownloads = false
-                                            confirmStudioPanic = true
-                                        }
-                                    }
-                                }.disabled(task != nil)
-                            }
-                        }
-                    } else if usesMuseImageBoard {
-                        ToolbarItemGroup(placement: .topBarTrailing) {
-                            Button("Galleri", systemImage: "photo.stack") { studioPage = .gallery }
-                        }
-                    } else if sessionUnlocked {
-                        ToolbarItem(placement: .topBarTrailing) {
-                            Button("Indstillinger", systemImage: "slider.horizontal.3") { showStudioSettings = true }
-                        }
+                    .accessibilityAddTraits(.isHeader)
+                }
+            }
+            ToolbarItem(placement: .topBarLeading) {
+                Button("Tilbage", systemImage: "chevron.left") {
+                    if privateSession && !imageOnly && sessionUnlocked {
+                        confirmPrivateStudioExit = true
+                    } else {
+                        leaveStudio()
                     }
                 }
             }
+            if sessionUnlocked && studioPage == .chat {
+                ToolbarItem(placement: .topBarTrailing) {
+                    HStack(spacing: 8) {
+                        Menu("Samtale og indstillinger", systemImage: "slider.horizontal.3") {
+                            if privateSession, !imageOnly {
+                                Button("Søg i samtalen", systemImage: "magnifyingglass") {
+                                    if canShowStudio { conversationSearch.presented = true }
+                                }.disabled(currentBotTurns.isEmpty || task != nil)
+                            }
+                            Button("Ny samtale", systemImage: "square.and.pencil") {
+                                if !hasConversationToClear { newPrivateConversation() }
+                                else { confirmNewConversation = true }
+                            }.disabled(task != nil || privateArchiveBlocked)
+                            Button("Indstillinger", systemImage: "slider.horizontal.3") { showStudioSettings = true }
+                            if privateSession {
+                                Divider()
+                                Button("Ryd session", systemImage: "trash", role: .destructive) {
+                                    panicDeletesDownloads = false
+                                    confirmStudioPanic = true
+                                }
+                            }
+                        }.disabled(task != nil)
+                    }
+                }
+            } else if usesMuseImageBoard {
+                ToolbarItemGroup(placement: .topBarTrailing) {
+                    Button("Galleri", systemImage: "photo.stack") { studioPage = .gallery }
+                }
+            } else if sessionUnlocked {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button("Indstillinger", systemImage: "slider.horizontal.3") { showStudioSettings = true }
+                }
+            }
+        }
     }
 
     // Both the Home wheel and the studio's own back button must finish saving
@@ -628,7 +649,7 @@ struct OfflineStudio: View {
             }
     }
 
-    private var studioSessionLifecycle: some View {
+    private var studioUnlockLifecycle: some View {
         AnyView(studioPrivacyControls)
             .onAppear {
                 if privateSession { onPrivateUnlockChanged(sessionUnlocked ? finishForNavigation : nil) }
@@ -645,6 +666,10 @@ struct OfflineStudio: View {
                 }
                 resetIdleTimer()
             }
+    }
+
+    private var studioPCSelectionLifecycle: some View {
+        studioUnlockLifecycle
             .sheet(isPresented: $choosingPrivatePC) {
                 if let pc = privateImagePC {
                     LumiPCChoices(api: pc, selected: privateTextPC?.id, isPrivate: true) { entry in
@@ -660,6 +685,10 @@ struct OfflineStudio: View {
                     status = "PC-forbindelsen skiftede. Billedet blev ikke hentet."
                 }
             }
+    }
+
+    private var studioPageLifecycle: some View {
+        studioPCSelectionLifecycle
             .onChange(of: studioPage) { _, page in
                 if page != .chat {
                     if privateSession || lumiQuickSpeech { stopStudioSpeech(); lumiQuickSpeech = false }
@@ -680,6 +709,10 @@ struct OfflineStudio: View {
             .onChange(of: conversationSearch.presented) { _, visible in
                 if visible { privateSearchJump = nil }
             }
+    }
+
+    private var studioSpeechLifecycle: some View {
+        studioPageLifecycle
             .onChange(of: studioPhase) { _, phase in handleStudioPhase(phase) }
             .onChange(of: privateBotID) {
                 lumiQuickSpeech = false
@@ -695,6 +728,10 @@ struct OfflineStudio: View {
             .onChange(of: studioPCSpeech.notice) { _, message in
                 if let message, canShowStudio { status = message }
             }
+    }
+
+    private var studioSessionLifecycle: some View {
+        studioSpeechLifecycle
             .onChange(of: history, initial: true) { rebuildGalleryCache() }
             .onChange(of: galleryFilter) { rebuildGalleryCache() }
             .onChange(of: galleryTag) { rebuildGalleryCache() }

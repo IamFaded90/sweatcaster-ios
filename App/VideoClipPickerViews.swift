@@ -86,6 +86,8 @@ struct VideoFolderScreen: View {
 }
 
 struct VideoClipList: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @AppStorage(AppStorageKeys.qolReduceMotion) private var calmMotion = false
     @Environment(\.fadedPalette) private var palette
     @Environment(\.dynamicTypeSize) private var videoTypeSize
     let model: Model
