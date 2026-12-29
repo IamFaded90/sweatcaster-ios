@@ -97,6 +97,7 @@ extension ChatView {
         let instagram = task == nil && !demo && ChatInstagramPolicy.request(draft) != nil
         return VStack(alignment: .leading, spacing: 6) {
             if !compact { composerNotices }
+            if let steeredMessage { steeredMessageChip(steeredMessage) }
             if !demo, effectiveReplySource == .pc, let live = api as? LiveAPI, task == nil,
                stagedPhoto == nil, imageRevision == nil, attachedNote == nil, attachedQuote == nil,
                attachedDocument == nil, let kind = ChatMediaKind.detect(draft) {
@@ -156,6 +157,9 @@ extension ChatView {
                         .padding(.horizontal, FadedSpacing.s)
                         .dropDestination(for: StudioPhotoInput.self) { items, _ in acceptDroppedPhotos(items) }
                         .accessibilityHint("Træk et billede hertil for at analysere det")
+                    if task != nil && hasText {
+                        steerInControl
+                    }
                     if compact {
                         if showHistoryShortcut {
                             composerIconButton("Samtaler", icon: "bubble.left.and.bubble.right", action: openChatHistory)
@@ -435,6 +439,85 @@ extension ChatView {
         .accessibilityIdentifier(sending ? "chat.stop" : "chat.send")
         .accessibilityLabel(sending ? "Stop svar" : (demo ? "Send testbesked" : label))
         .disabled(!allowed)
+    }
+
+    /// "Styr besked ind": mens et svar kører, kan brugeren skrive videre
+    /// og lægge beskeden i venteposition i stedet for at skulle stoppe
+    /// svaret eller vente med at skrive. Chippen over skrivefeltet viser
+    /// den ventende besked; den sendes automatisk af vagten i
+    /// ChatView.observeChatEvents, når `task` bliver nil. Ægte
+    /// indsprøjtning midt i en kørende generering kræver en krog i
+    /// agentløkken og er Codex-motorarbejde — se specifikationen i
+    /// detaljerundens leveringsnote.
+    private var steerInControl: some View {
+        Button {
+            steerInDraft()
+        } label: {
+            ChatActionGlyph(icon: "tray.and.arrow.up.fill")
+        }
+        .buttonStyle(.plain)
+        .accessibilityIdentifier("chat.steer")
+        .accessibilityLabel("Styr besked ind")
+        .accessibilityHint("Lægger beskeden i venteposition. Den sendes, når det nuværende svar er færdigt.")
+    }
+
+    private func steeredMessageChip(_ text: String) -> some View {
+        HStack(spacing: 8) {
+            Image(systemName: "tray.and.arrow.up.fill")
+                .foregroundStyle(palette.cyan)
+                .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 2) {
+                Text("Styres ind, når svaret er færdigt")
+                    .font(.caption.weight(.semibold))
+                Text(verbatim: text)
+                    .font(.caption)
+                    .foregroundStyle(palette.secondary)
+                    .lineLimit(2)
+            }
+            Spacer(minLength: 0)
+            if task != nil {
+                Button("Styr ind nu") { steerInNow() }
+                    .font(.caption.weight(.semibold))
+                    .frame(minHeight: 44)
+            }
+            Button { steeredMessage = nil } label: {
+                Image(systemName: "xmark.circle.fill")
+                    .frame(width: 44, height: 44)
+                    .contentShape(Rectangle())
+            }
+            .accessibilityLabel("Fjern styret besked")
+        }
+        .buttonStyle(.plain)
+    }
+
+    /// Lægger den aktuelle kladde i venteposition. En anden besked, der
+    /// allerede venter, bevares: den nye lægges til under den. Eventuelle
+    /// vedhæftninger i skrivefeltet bliver stående og følger med ved
+    /// afsendelsen, præcis som ved et almindeligt send.
+    func steerInDraft() {
+        let text = draft.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard task != nil, !text.isEmpty else { return }
+        steeredMessage = steeredMessage.map { $0 + "\n" + text } ?? text
+        draft = ""
+    }
+
+    /// Stopper det igangværende svar ad den eksisterende stopvej (samme
+    /// to kald som stopknappen i sendControl). Selve afsendelsen sker i
+    /// onChange-vagten, så snart den kørende sti selv har ryddet `task` —
+    /// der startes aldrig en ny afsendelse oven i den gamle.
+    func steerInNow() {
+        guard steeredMessage != nil else { return }
+        if let activePhoneTaskID { PhoneAgentCoordinator.shared.stop(activePhoneTaskID) }
+        stop()
+    }
+
+    /// Kaldes af vagten i ChatView, når `task` er blevet nil: flytter
+    /// den ventende besked i kladden og bruger den almindelige sendesti.
+    func sendSteeredMessageIfReady() {
+        guard task == nil, let text = steeredMessage else { return }
+        steeredMessage = nil
+        draft = text
+        send()
     }
 
     private var dictationAction: some View {

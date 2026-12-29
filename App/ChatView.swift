@@ -112,6 +112,10 @@ struct ChatView: View {
     @State var status: String?
     @State var responseDuration: (turnID: UUID, seconds: Int)?
     @State var task: Task<Void, Never>?
+    /// Plan 11 (detaljerunden): besked, brugeren har styret ind, mens et
+    /// svar kører. Vises som chip over skrivefeltet og sendes automatisk
+    /// af vagten i observeChatEvents, så snart `task` er ryddet.
+    @State var steeredMessage: String?
     @State var activePhoneTaskID: UUID?
     @State var busyPCTurn: UUID?
     @State var searchSteps: [String] = []
@@ -721,6 +725,12 @@ struct ChatView: View {
                 }
             }
             .onChange(of: phoneModel) { phonePromptCache = PhonePromptCache() }
+            .onChange(of: task != nil) { _, working in
+                // Styret besked: sendes først, når den kørende sti selv
+                // har ryddet `task`, så afsendelsen aldrig starter oven
+                // i et svar, der stadig er ved at slutte.
+                if !working { sendSteeredMessageIfReady() }
+            }
             .task(id: draft) { @MainActor in
                 guard loaded, draft != savedDraft else { return }
                 // QoL 02.1: teksten er endnu ikke gemt, mens der skrives.
