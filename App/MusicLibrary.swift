@@ -19,6 +19,9 @@ import SwiftUI
     @Published private(set) var recent: [MusicTrack] = []
     @Published var notice: String?
     @Published private(set) var transferred: [String: Int64] = [:]
+    /// Plan 11 (M9): den forventede total fra overførslen, så UI'et kan vise
+    /// både MB og procent. Mangler for overførsler uden kendt længde.
+    @Published private(set) var downloadTotals: [String: Int64] = [:]
     @Published private(set) var downloading: Set<String> = []
     private let folder: URL
     private var libraryAvailable = false
@@ -237,7 +240,7 @@ import SwiftUI
             return
         }
         downloading.insert(track.id)
-        defer { downloading.remove(track.id); transferred[track.id] = nil }
+        defer { downloading.remove(track.id); transferred[track.id] = nil; downloadTotals[track.id] = nil }
         do {
             let source = try await MusicCatalog.audio(track)
             try Task.checkCancellation()
@@ -245,10 +248,11 @@ import SwiftUI
             defer { try? FileManager.default.removeItem(at: temporary) }
             // Slutgennemgang punkt 5 (P5-4): standardloftet på 100 MB gælder
             // (før blev det ophævet med et eksplicit nil).
-            try await YouTubeSongDownload.downloadAudio(source, to: temporary, minimumBytes: 101) { [weak self] bytes, _ in
+            try await YouTubeSongDownload.downloadAudio(source, to: temporary, minimumBytes: 101) { [weak self] bytes, total in
                 Task { @MainActor in
                     guard let self, self.downloading.contains(track.id), bytes > (self.transferred[track.id] ?? 0) else { return }
                     self.transferred[track.id] = bytes
+                    if total > 0 { self.downloadTotals[track.id] = total }
                 }
             }
             let handle = try FileHandle(forReadingFrom: temporary)

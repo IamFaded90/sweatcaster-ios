@@ -1169,6 +1169,16 @@ extension MusicView {
         }
     }
 
+    /// Plan 11 (M9): hentestatus med både MB og procent, når overførslen
+    /// kender sin samlede størrelse; ellers kun de hentede MB som før.
+    private func downloadStatusText(_ track: MusicTrack) -> String {
+        guard let bytes = library.transferred[track.id] else { return "Henter …" }
+        let written = ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file)
+        guard let total = library.downloadTotals[track.id], total > 0 else { return written }
+        let percent = Int((Double(bytes) / Double(total) * 100).rounded())
+        return "\(written) af \(ByteCountFormatter.string(fromByteCount: total, countStyle: .file)) · \(percent) %"
+    }
+
     private func trackRow(_ track: MusicTrack, compact: Bool = false, play: @escaping () -> Void) -> some View {
         let illustrated = compact && palette.theme == .faded && !typeSize.isAccessibilitySize
         let layout = illustrated ? AnyLayout(ZStackLayout(alignment: .topTrailing)) : AnyLayout(HStackLayout(spacing: 10))
@@ -1214,7 +1224,7 @@ extension MusicView {
             if library.downloading.contains(track.id) {
                 HStack(spacing: 4) {
                     ProgressView().controlSize(.small)
-                    Text(library.transferred[track.id].map { ByteCountFormatter.string(fromByteCount: $0, countStyle: .file) } ?? "Henter …")
+                    Text(downloadStatusText(track))
                         .font(.caption2.monospacedDigit())
                 }.padding(.trailing, illustrated ? 46 : 0)
             }
