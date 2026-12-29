@@ -15,6 +15,7 @@ import UniformTypeIdentifiers
     @State private var tracksToDelete: [String: URL]?
     @State private var previewID: UUID?
     @State private var savedMixResult: URL?
+    @State private var confirmCloseMix = false
     private enum Removal {
         case mix(URL), model(String), workspace
         var button: String {
@@ -140,7 +141,9 @@ import UniformTypeIdentifiers
                 .background { MusicBackdrop() }.navigationTitle("Lydværksted").navigationBarTitleDisplayMode(.inline)
                 .scrollDismissesKeyboard(.interactively)
                 .toolbar {
-                    ToolbarItem(placement: .cancellationAction) { Button("Luk") { dismiss() } }
+                    ToolbarItem(placement: .cancellationAction) {
+                        Button("Luk") { if unsavedMix { confirmCloseMix = true } else { dismiss() } }
+                    }
                 }
                 .onChange(of: bench.start) { bench.invalidateMix() }
                 .onChange(of: bench.length) { bench.invalidateMix() }
@@ -162,6 +165,14 @@ import UniformTypeIdentifiers
                 }
             }
         } message: { target in Text(target.detail) }
+        .interactiveDismissDisabled(unsavedMix)
+        .confirmationDialog("Gem mixet først?", isPresented: $confirmCloseMix, titleVisibility: .visible) {
+            Button("Gem i Mit bibliotek") { saveMixFromView(); if !unsavedMix { dismiss() } }
+            Button("Luk alligevel", role: .destructive) { dismiss() }
+            Button("Bliv", role: .cancel) { }
+        } message: {
+            Text("Dit færdige mix er ikke gemt i Mit bibliotek. Det ligger kun som arbejdsfil i lydværkstedet og forsvinder, hvis du rydder værktøjet eller laver et nyt mix.")
+        }
     }
 
     /// Et færdigt mix, der endnu ikke er gemt i Mit bibliotek: resultatet
