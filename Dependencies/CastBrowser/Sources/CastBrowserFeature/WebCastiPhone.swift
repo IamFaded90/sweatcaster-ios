@@ -908,7 +908,9 @@ final class CastAppModel: NSObject, ObservableObject, @preconcurrency GCKSession
         return CastResumePoint.savedTime(resumePositions[legacy], duration: video.duration)
     }
 
-    private func clearResume(for video: VideoCandidate) {
+    /// Plan 11 (Film #21): "Start forfra" pr. titel i fortsæt-rækken bruger
+    /// samme oprydning som de interne flows, så den er åbnet for UI'et.
+    func clearResume(for video: VideoCandidate) {
         var changed = false
         if let key = resumeKey(for: video) {
             changed = resumePositions.removeValue(forKey: key) != nil

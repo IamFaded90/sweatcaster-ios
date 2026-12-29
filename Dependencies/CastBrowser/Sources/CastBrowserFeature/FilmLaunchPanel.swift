@@ -4,6 +4,13 @@ import SwiftUI
     @ObservedObject var launch: FilmLaunchController
     @Environment(\.dynamicTypeSize) private var typeSize
     @State private var manualChoice: FilmLaunchController.ManualChoice?
+    @State private var showAllCandidates = false
+
+    /// Plan 11 (Film #26): de første seks kandidater som før — resten kan
+    /// foldes ud med "Vis flere" i stedet for at være utilgængelige.
+    private var visibleCandidates: [VideoCandidate] {
+        showAllCandidates ? launch.candidates : Array(launch.candidates.prefix(6))
+    }
 
     private func resultCard(_ result: FilmSearchResult) -> some View {
         VStack(alignment: .leading, spacing: 6) {
@@ -46,6 +53,9 @@ import SwiftUI
                 }
                 if launch.phase == .searching { ProgressView().accessibilityLabel("Finder film") }
                 if launch.phase == .results {
+                    // Plan 11 (Film #27): vis antallet i stedet for den tavse
+                    // trunkering ved 20 i FilmSearchResult.validated.
+                    Text("\(launch.results.count) resultater").font(.caption).foregroundStyle(.secondary)
                     ScrollView(.horizontal) {
                         HStack(spacing: 12) {
                             ForEach(launch.results) { result in resultCard(result) }
@@ -56,7 +66,7 @@ import SwiftUI
                     ScrollView(.horizontal) { HStack {
                         if launch.destination == .phone {
                             if launch.requiresExplicitVideo {
-                                ForEach(launch.candidates.prefix(6), id: \.url) { video in
+                                ForEach(visibleCandidates, id: \.url) { video in
                                     Button("Afspil \(video.title)", systemImage: "play.fill") { launch.play(video) }
                                         .lineLimit(2).frame(maxWidth: 240, minHeight: 44)
                                 }
@@ -65,13 +75,19 @@ import SwiftUI
                             }
                             Button("Skift til Chromecast", systemImage: "tv") { launch.choose(.television) }.frame(minHeight: 44)
                         } else {
-                            ForEach(launch.candidates.prefix(6), id: \.url) { video in
+                            ForEach(visibleCandidates, id: \.url) { video in
                                 Button("Afspil \(video.title)", systemImage: "tv") { launch.play(video) }
                                     .lineLimit(2).frame(maxWidth: 240, minHeight: 44)
                             }
                             Button("Se på iPhone", systemImage: "iphone") { launch.startOnPhone() }.frame(minHeight: 44)
                         }
                     }.buttonStyle(.bordered) }
+                    if launch.candidates.count > 6 {
+                        Button(showAllCandidates ? "Vis færre" : "Vis flere kandidater",
+                               systemImage: showAllCandidates ? "chevron.up" : "chevron.down") {
+                            showAllCandidates.toggle()
+                        }.frame(minHeight: 44)
+                    }
                 }
                 if [.destination, .media].contains(launch.phase), !launch.results.isEmpty {
                     Button("Vælg en anden udgave", systemImage: "list.bullet") { launch.showResults() }
@@ -117,6 +133,7 @@ import SwiftUI
                           primaryButton: .default(Text("Gem og brug")) { launch.useCurrentPage(saving: choice) },
                           secondaryButton: .cancel(Text("Annuller")))
                 }
+                .onChange(of: launch.request?.id) { _, _ in showAllCandidates = false }
         }
     }
 

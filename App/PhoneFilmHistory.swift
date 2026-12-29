@@ -77,9 +77,6 @@ enum PhoneFilmResume {
     static func latest(filmID: String, episodeID: String?, defaults: UserDefaults = .standard) -> Point? {
         points(defaults: defaults).filter { $0.filmID == filmID && $0.episodeID == episodeID }.max { $0.updated < $1.updated }
     }
-    static func latest(filmID: String, defaults: UserDefaults = .standard) -> Point? {
-        points(defaults: defaults).filter { $0.filmID == filmID }.max { $0.updated < $1.updated }
-    }
     static func latestOverall(defaults: UserDefaults = .standard) -> Point? {
         points(defaults: defaults).max { $0.updated < $1.updated }
     }

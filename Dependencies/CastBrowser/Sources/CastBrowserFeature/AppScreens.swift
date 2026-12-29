@@ -16,6 +16,7 @@ struct HomeScreen: View {
     @FocusState private var filmSearchFocused: Bool
     @Environment(\.dynamicTypeSize) private var typeSize
     @AppStorage("castbrowser.filmSearchSite") private var searchSite = "https://cinejoy.pk/"
+    @AppStorage("castbrowser.recentFilmSearches") private var recentSearchesData = ""
     @StateObject private var cinejoyStore = LibraryProfileStore(site: .cinejoy)
     @State private var profileSite: LibrarySite?
     @State private var showFMHYRegister = false
@@ -133,7 +134,8 @@ struct HomeScreen: View {
                         ForEach(items) { item in
                             let position = model.savedCastPosition(for: item.video)
                             let receiver = model.resumeReceiver
-                            RecentCastTile(item: item, position: position, connected: receiver != nil) {
+                            RecentCastTile(item: item, position: position, connected: receiver != nil,
+                                           startOver: position == nil ? nil : { model.clearResume(for: item.video) }) {
                                 model.castRecent(item, position: position, receiver: receiver)
                             }
                             .disabled(model.castFeedback != nil || model.canRetryCast || model.needsStatusCheck)
@@ -213,6 +215,19 @@ struct HomeScreen: View {
     private var filmSearch: some View {
         VStack(alignment: .leading, spacing: 4) {
             filmSearchField
+            // Plan 11 (Film #7): seneste søgninger som chips under feltet;
+            // et tryk søger med det samme igen.
+            if !recentFilmSearches.isEmpty, filmSearchFocused || filmQuery.isEmpty {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    LazyHStack(spacing: 8) {
+                        ForEach(recentFilmSearches, id: \.self) { term in
+                            Button(term) { filmQuery = term; runFilmSearch(term) }
+                                .buttonStyle(.bordered).controlSize(.large)
+                        }
+                    }.padding(.horizontal, Style.space)
+                }.padding(.horizontal, -Style.space)
+                .accessibilityLabel("Seneste søgninger")
+            }
             if let site = selectedSearchSite {
                 if filmSearchFocused || !filmQuery.isEmpty {
                     Menu {
@@ -274,8 +289,10 @@ struct HomeScreen: View {
         }
     }
 
-    private func searchFilm() {
-        let text = filmQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+    private func searchFilm() { runFilmSearch(filmQuery) }
+
+    private func runFilmSearch(_ raw: String) {
+        let text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty else { return }
         filmSearchFocused = false
         if let reference = VidoraReference(input: text) {
@@ -283,7 +300,22 @@ struct HomeScreen: View {
         } else if selectedSearchSite == nil {
             showAddFavorite = true
         } else {
+            rememberFilmSearch(text)
             model.filmLaunch.begin(.init(title: text))
+        }
+    }
+
+    /// Plan 11 (Film #7): de seneste søgninger, gemt lokalt som JSON —
+    /// nyeste først, højst otte, uden dubletter.
+    private var recentFilmSearches: [String] {
+        (try? JSONDecoder().decode([String].self, from: Data(recentSearchesData.utf8))) ?? []
+    }
+
+    private func rememberFilmSearch(_ text: String) {
+        var values = recentFilmSearches.filter { $0.caseInsensitiveCompare(text) != .orderedSame }
+        values.insert(text, at: 0)
+        if let data = try? JSONEncoder().encode(Array(values.prefix(8))) {
+            recentSearchesData = String(decoding: data, as: UTF8.self)
         }
     }
 
@@ -543,6 +575,9 @@ private struct RecentCastTile: View {
     let item: RecentCast
     let position: Double?
     let connected: Bool
+    /// Plan 11 (Film #21): "Start forfra" pr. titel — kun sat, når der
+    /// findes en gemt position at nulstille.
+    var startOver: (() -> Void)? = nil
     let castAgain: () -> Void
     @Environment(\.dynamicTypeSize) private var size
 
@@ -579,6 +614,11 @@ private struct RecentCastTile: View {
         .accessibilityLabel(Text(item.video.title))
         .accessibilityValue(Text(position?.clockString ?? item.castAt.formatted(date: .abbreviated, time: .shortened)))
         .accessibilityHint(!connected ? "Vælg TV" : (position == nil ? "Afspil på TV" : "Fortsæt på TV"))
+        .contextMenu {
+            if let startOver {
+                Button("Start forfra", systemImage: "arrow.counterclockwise", action: startOver)
+            }
+        }
     }
 }
 
