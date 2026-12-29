@@ -1323,7 +1323,7 @@ private struct ArcadeCover: View {
                 let name = renameText.trimmingCharacters(in: .whitespacesAndNewlines)
                 renamingSave = nil
                 guard !name.isEmpty else { return }
-                runMutation("Pladsen kunne ikke omdøbes.") {
+                runMutation("Pladsen kunne ikke omdøbes.", onSuccess: { FadedHaptics.success() }) {
                     namedSaves = try await ArcadeStorage.shared.renameNamedSave(id, saveID: save.id, name: name)
                     await reloadBackups()
                 }
@@ -1430,12 +1430,13 @@ private struct ArcadeCover: View {
 
     /// Alle mutationer går herigennem: berørte data genindlæses af kaldet
     /// selv, og en fejl vises ærligt i arkets eksisterende fejltilstand.
-    private func runMutation(_ failureText: String, _ work: @escaping () async throws -> Void) {
+    /// `onSuccess` kaldes kun, når mutationen lykkedes (fx succes-haptik).
+    private func runMutation(_ failureText: String, onSuccess: (() -> Void)? = nil, _ work: @escaping () async throws -> Void) {
         guard !saving else { return }
         saving = true
         Task {
             defer { saving = false }
-            do { try await work(); error = nil }
+            do { try await work(); error = nil; onSuccess?() }
             catch { self.error = failureText }
         }
     }
@@ -1475,7 +1476,7 @@ private struct ArcadeCover: View {
                                 }
                             }
                             Button(save.locked ? "Lås op" : "Lås", systemImage: save.locked ? "lock.open" : "lock") {
-                                runMutation("Pladsens lås kunne ikke ændres.") {
+                                runMutation("Pladsens lås kunne ikke ændres.", onSuccess: { FadedHaptics.success() }) {
                                     namedSaves = try await ArcadeStorage.shared.setNamedSaveLocked(id, saveID: save.id, locked: !save.locked)
                                     await reloadBackups()
                                 }

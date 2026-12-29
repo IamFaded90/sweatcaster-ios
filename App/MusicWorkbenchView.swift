@@ -14,6 +14,7 @@ import UniformTypeIdentifiers
     @AppStorage(AppStorageKeys.qolReduceMotion) private var calmMotion = false
     @State private var tracksToDelete: [String: URL]?
     @State private var previewID: UUID?
+    @State private var savedMixResult: URL?
     private enum Removal {
         case mix(URL), model(String), workspace
         var button: String {
@@ -106,7 +107,7 @@ import UniformTypeIdentifiers
                                 } else {
                                     Button(bench.playing == result ? "Stop mix" : "Hør mix", systemImage: bench.playing == result ? "stop.fill" : "play.fill") { preview(result) }
                                 }
-                                Button("Gem i Mit bibliotek", systemImage: "music.note.list") { bench.saveMix() }
+                                Button("Gem i Mit bibliotek", systemImage: "music.note.list") { saveMixFromView() }
                                 LazyVGrid(columns: [GridItem(.adaptive(minimum: 124), spacing: 10)], spacing: 10) {
                                     MusicPictureButton(title: "Inspiration", art: .feather, symbol: "lightbulb", height: 96) {
                                         bench.reference(.inspiration, onPhone: onPhone, useMix: true) { dismiss() }
@@ -161,6 +162,24 @@ import UniformTypeIdentifiers
                 }
             }
         } message: { target in Text(target.detail) }
+    }
+
+    /// Et færdigt mix, der endnu ikke er gemt i Mit bibliotek: resultatet
+    /// findes, og hverken modellens gem-besked eller denne visnings eget
+    /// gem-stempel siger, at netop dette resultat er gemt.
+    private var unsavedMix: Bool {
+        guard let result = bench.result else { return false }
+        return result != savedMixResult && bench.notice != "Gemt i Mit bibliotek."
+    }
+
+    /// Gemmer det færdige mix fra visningen. Succes-haptikken gives kun,
+    /// når modellen bagefter melder mixet gemt.
+    private func saveMixFromView() {
+        bench.saveMix()
+        if bench.notice == "Gemt i Mit bibliotek." {
+            savedMixResult = bench.result
+            FadedHaptics.success()
+        }
     }
 
     private func preview(_ file: URL, excerpt: Bool = false) {
