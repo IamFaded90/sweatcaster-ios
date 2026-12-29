@@ -672,7 +672,8 @@ import UIKit
             }
             homeSection("Seneste") {
                 if finishedSongs.isEmpty {
-                    Text("Ingen færdige sange endnu.").font(.caption).foregroundStyle(palette.secondary)
+                    FadedEmptyState(icon: "music.note", title: "Ingen færdige sange endnu",
+                                    detail: "Sange, du laver på iPhone eller PC, dukker op her, så snart de er færdige.")
                 } else {
                     ForEach(Array(finishedSongs.prefix(3))) { job in
                         FadedCard { resultHeader(job) }
@@ -687,7 +688,8 @@ import UIKit
                 // PC jobs: the existing active-jobs cards (progress, delete).
                 activePCSongs
                 if !phone.busy && catalog?.hasActiveJobs != true {
-                    Text("Ingen sange er i gang lige nu.").font(.caption).foregroundStyle(palette.secondary)
+                    FadedEmptyState(icon: "waveform", title: "Ingen sange er i gang lige nu",
+                                    detail: "Start en sang ovenfor — så kan du følge den her, mens den bliver lavet.")
                 }
             }
         }

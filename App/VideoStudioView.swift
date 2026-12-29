@@ -414,6 +414,7 @@ extension Home {
             .fadedGlassSurface(radius: 16, border: active ? palette.iris : palette.border)
         }
         .buttonStyle(MusePress()).accessibilityAddTraits(active ? .isSelected : [])
+        .accessibilityLabel(title)
         .accessibilityHint(value == .auto ? "Hele billedet med sløret baggrund." : "Beskær siderne og fyld skærmen.")
     }
 
