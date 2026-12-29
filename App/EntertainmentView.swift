@@ -502,6 +502,7 @@ private struct FilmPosterGlint: View {
 
 private struct FilmShelfProgress: View {
     let entry: PhoneFilmLibrary.Entry
+    @Environment(\.fadedPalette) private var palette
     var body: some View {
         if entry.kind == .movie, entry.movieWatchedAt != nil {
             Label("Set", systemImage: "checkmark.circle.fill").font(.caption)
@@ -510,6 +511,7 @@ private struct FilmShelfProgress: View {
             ProgressView(value: Double(seen), total: Double(entry.episodes.count)) {
                 Text("\(seen) af \(entry.episodes.count) afsnit set").font(.caption)
             }
+            .tint(palette.cyan)
         }
     }
 }
@@ -688,8 +690,7 @@ private struct FilmShelfProgress: View {
         }
         .padding(.horizontal, palette.theme == .faded ? 6 : 10).padding(.top, palette.theme == .faded ? 6 : 10)
         .frame(width: typeSize.isAccessibilitySize ? 238 : (palette.theme == .faded ? 138 : 166), alignment: .leading)
-        .background(palette.raised, in: RoundedRectangle(cornerRadius: 19))
-        .overlay { RoundedRectangle(cornerRadius: 19).strokeBorder(palette.border) }
+        .fadedGlassSurface(radius: 19)
     }
 
     private func loadShelf() {
@@ -726,6 +727,7 @@ private struct FilmShelfProgress: View {
         var year = ""
     }
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.fadedPalette) private var palette
     @ObservedObject var store: FilmViewingShelfStore
     @State private var draft: NewTitle?
     @Namespace private var posters
@@ -744,7 +746,7 @@ private struct FilmShelfProgress: View {
     var body: some View {
         NavigationStack {
             List {
-                if let error { FadedDetailText(error).museRowSurface() }
+                if let error { FadedDetailText(error).listRowBackground(FadedContentMaterial(radius: 0, tint: palette.raised)) }
                 if store.ready {
                     Section {
                         Toggle("Kun favoritter", isOn: $favorites)
@@ -752,7 +754,7 @@ private struct FilmShelfProgress: View {
                             Text("Alle").tag(Optional<String>.none)
                             ForEach(collections, id: \.self) { Text($0).tag(Optional($0)) }
                         }
-                    }.museRowSurface()
+                    }.listRowBackground(FadedContentMaterial(radius: 0, tint: palette.raised))
                     Section("På din se-liste") {
                         let visible = store.shelf.filtered(favorites: favorites, collection: collection)
                         if visible.isEmpty {
@@ -768,11 +770,13 @@ private struct FilmShelfProgress: View {
                             row(entry)
                                 .swipeActions { Button("Fjern", role: .destructive) { removing = entry } }
                         }
-                    }.museRowSurface()
+                    }.listRowBackground(FadedContentMaterial(radius: 0, tint: palette.raised))
                 } else {
-                    Button("Indlæs igen", action: load).museRowSurface()
+                    Button("Indlæs igen", action: load).listRowBackground(FadedContentMaterial(radius: 0, tint: palette.raised))
                 }
-            }.musePageSurface()
+            }.scrollContentBackground(.hidden)
+            .background { FadedBackground(variant: .pages) }
+            .tint(palette.cyan)
             .environment(\.filmPosterVisible, posterHostVisible && detail == nil && draft == nil && removing == nil)
             .navigationTitle("Min se-liste")
             .toolbar {
@@ -879,6 +883,7 @@ private struct FilmShelfProgress: View {
     @State private var selectedPage: String?
     @State private var error: String?
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.fadedPalette) private var palette
     let pages: [CastLibraryBridge.Item]
     let add: (String, PhoneFilmLibrary.Kind, Int?, String?) throws -> UUID
     let enrich: (UUID, (inout PhoneFilmLibrary.Entry) -> Void) throws -> Void
@@ -897,13 +902,15 @@ private struct FilmShelfProgress: View {
                         if title.isEmpty || title == previous, let page = pages.first(where: { $0.pageKey == key }) {
                             title = page.title
                         }
-                    }.museRowSurface()
+                    }.listRowBackground(FadedContentMaterial(radius: 0, tint: palette.raised))
                 }
-                TextField("Titel", text: $title).museRowSurface()
-                Picker("Type", selection: $kind) { ForEach(PhoneFilmLibrary.Kind.allCases) { Text($0.title).tag($0) } }.museRowSurface()
-                TextField("År (valgfrit)", text: $year).keyboardType(.numberPad).museRowSurface()
-                if let error { FadedDetailText(error).museRowSurface() }
-            }.musePageSurface()
+                TextField("Titel", text: $title).listRowBackground(FadedContentMaterial(radius: 0, tint: palette.raised))
+                Picker("Type", selection: $kind) { ForEach(PhoneFilmLibrary.Kind.allCases) { Text($0.title).tag($0) } }.listRowBackground(FadedContentMaterial(radius: 0, tint: palette.raised))
+                TextField("År (valgfrit)", text: $year).keyboardType(.numberPad).listRowBackground(FadedContentMaterial(radius: 0, tint: palette.raised))
+                if let error { FadedDetailText(error).listRowBackground(FadedContentMaterial(radius: 0, tint: palette.raised)) }
+            }.scrollContentBackground(.hidden)
+            .background { FadedBackground(variant: .pages) }
+            .tint(palette.cyan)
             .navigationTitle("Tilføj titel")
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("Luk") { dismiss() } }
@@ -1000,14 +1007,16 @@ private struct FilmShelfProgress: View {
                             Button("Fjern plakat", role: .destructive) { change { $0.posterJPEG = nil } }
                                 .disabled(working != nil)
                         }
-                    }.museRowSurface()
+                    }.listRowBackground(FadedContentMaterial(radius: 0, tint: palette.raised))
                     librarySection(item)
                     if item.kind == .movie { movieSection(item) }
                     else { seriesSection(item) }
                 }
-                if working != nil { ProgressView("Arbejder …").museRowSurface() }
-                if let error { FadedDetailText(error).museRowSurface() }
-            }.musePageSurface()
+                if working != nil { ProgressView("Arbejder …").listRowBackground(FadedContentMaterial(radius: 0, tint: palette.raised)) }
+                if let error { FadedDetailText(error).listRowBackground(FadedContentMaterial(radius: 0, tint: palette.raised)) }
+            }.scrollContentBackground(.hidden)
+            .background { FadedBackground(variant: .pages) }
+            .tint(palette.cyan)
             .navigationTitle(item?.title ?? "Titel")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Luk") { dismiss() } } }
@@ -1111,7 +1120,7 @@ private struct FilmShelfProgress: View {
             if let source = item.reference {
                 Link(item.showID == nil ? "Kilde: Wikipedia" : "Kilde: TVmaze", destination: source)
             }
-        }.museRowSurface()
+        }.listRowBackground(FadedContentMaterial(radius: 0, tint: palette.raised))
     }
 
     private func movieSection(_ item: PhoneFilmLibrary.Entry) -> some View {
@@ -1128,7 +1137,7 @@ private struct FilmShelfProgress: View {
                     try store.update(id) { $0.minutes = result.minutes; $0.reference = result.url }
                 }
             }.disabled(working != nil)
-        }.museRowSurface()
+        }.listRowBackground(FadedContentMaterial(radius: 0, tint: palette.raised))
     }
 
     @ViewBuilder private func seriesSection(_ item: PhoneFilmLibrary.Entry) -> some View {
@@ -1174,7 +1183,7 @@ private struct FilmShelfProgress: View {
             if !item.episodes.isEmpty {
                 Text("Datoer viser kildens udsendelser, ikke nødvendigvis premiere i Danmark.").font(.caption)
             }
-        }.museRowSurface()
+        }.listRowBackground(FadedContentMaterial(radius: 0, tint: palette.raised))
         if !item.episodes.isEmpty {
             let seasons = Set(item.episodes.map(\.season)).sorted()
             let chosen = season.flatMap { seasons.contains($0) ? $0 : nil }
@@ -1186,7 +1195,7 @@ private struct FilmShelfProgress: View {
                 ForEach(item.episodes.filter { $0.season == chosen }) { episode in
                     episodeRow(item, episode)
                 }
-            }.museRowSurface()
+            }.listRowBackground(FadedContentMaterial(radius: 0, tint: palette.raised))
         }
     }
 
