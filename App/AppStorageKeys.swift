@@ -91,6 +91,7 @@ enum AppStorageKeys {
     static let qolJobDetails = "qol.jobDetails"
     static let qolKeepAwake = "qol.keepAwake"
     static let qolLastSpace = "qol.lastSpace"
+    static let qolMusicCalmView = "qol.musicCalmView"
     static let qolReduceMotion = "qol.reduceMotion"
     static let qolRememberSpace = "qol.rememberSpace"
     static let qolShowDurations = "qol.showDurations"

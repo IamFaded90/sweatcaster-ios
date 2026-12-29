@@ -90,6 +90,8 @@ enum LocalAudioPeaks {
 @MainActor struct MusicPlayingView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @AppStorage(AppStorageKeys.qolReduceMotion) private var calmMotion = false
+    // Rolig visning: husket valg (Fuld = false, Rolig = true).
+    @AppStorage(AppStorageKeys.qolMusicCalmView) private var calmView = false
     @Environment(\.dismiss) private var dismiss
     @Environment(\.fadedPalette) private var palette
     @Environment(\.dynamicTypeSize) private var typeSize
@@ -107,34 +109,47 @@ enum LocalAudioPeaks {
 
     var body: some View {
         NavigationStack {
-            ScrollView {
-                VStack(spacing: 20) {
-                    if let track = player.current {
-                        // Plan 11: maskottens musiktilstand øverst i
-                        // afspilleren, som på boardet — samme statusboble
-                        // som resten af appen bruger, med musik-pose/klip.
-                        if palette.theme == .faded {
-                            FadedStatusBubble(status: player.playing ? "Spiller musik" : "Musik på pause",
-                                              tone: player.playing ? .music : .waiting)
-                        }
-                        artwork(track)
-                        waveform(track)
-                        seekControls(track)
-                        if palette.theme == .faded {
-                            MusicDarkTransport(track: track)
-                        } else {
-                            playbackControls(track)
-                        }
-                        queueOptions
-                        sleepControls
-                        songWords(track)
-                        playerNotices
-                        queueList
-                    } else {
-                        ContentUnavailableView("Køen er tom", systemImage: "music.note.list",
-                                               description: Text("Vælg en sang i Musik for at starte afspilningen."))
+            VStack(spacing: 16) {
+                // Fuld/Rolig-vælgeren står fast øverst i begge
+                // tilstande, så man altid kan skifte tilbage.
+                if player.current != nil {
+                    modePicker
+                        .padding(.horizontal, FadedSpacing.edge)
+                        .padding(.top, 4)
+                }
+                if calmView, let track = player.current {
+                    calmPlayer(track)
+                } else {
+                    ScrollView {
+                        VStack(spacing: 20) {
+                            if let track = player.current {
+                                // Plan 11: maskottens musiktilstand øverst i
+                                // afspilleren, som på boardet — samme statusboble
+                                // som resten af appen bruger, med musik-pose/klip.
+                                if palette.theme == .faded {
+                                    FadedStatusBubble(status: player.playing ? "Spiller musik" : "Musik på pause",
+                                                      tone: player.playing ? .music : .waiting)
+                                }
+                                artwork(track)
+                                waveform(track)
+                                seekControls(track)
+                                if palette.theme == .faded {
+                                    MusicDarkTransport(track: track)
+                                } else {
+                                    playbackControls(track)
+                                }
+                                queueOptions
+                                sleepControls
+                                songWords(track)
+                                playerNotices
+                                queueList
+                            } else {
+                                ContentUnavailableView("Køen er tom", systemImage: "music.note.list",
+                                                       description: Text("Vælg en sang i Musik for at starte afspilningen."))
+                            }
+                        }.frame(maxWidth: .infinity).padding(FadedSpacing.edge)
                     }
-                }.frame(maxWidth: .infinity).padding(FadedSpacing.edge)
+                }
             }.foregroundStyle(palette.text).background { MusicBackdrop() }
                 .task(id: player.current?.id) {
                     peaks = []
@@ -154,6 +169,55 @@ enum LocalAudioPeaks {
                 .sheet(isPresented: $showMix) { MusicMixView() }
                 .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Luk") { dismiss() } } }
         }.tint(MusicEdition.accent(palette))
+    }
+
+    /// Diskret Fuld/Rolig-vælger som segmenteret glaspille øverst i
+    /// afspilleren. Valget gemmes via AppStorage og gælder, til brugeren
+    /// selv skifter tilbage.
+    private var modePicker: some View {
+        HStack(spacing: 4) {
+            modeButton("Fuld", calm: false)
+            modeButton("Rolig", calm: true)
+        }
+        .padding(4)
+        .fadedGlassSurface(radius: 18, tint: MusicEdition.surface(palette))
+        .accessibilityLabel("Afspillervisning")
+    }
+
+    private func modeButton(_ title: String, calm: Bool) -> some View {
+        let selected = calmView == calm
+        return Button {
+            calmView = calm
+        } label: {
+            Text(title)
+                .font(.subheadline.weight(.semibold))
+                .frame(minWidth: 72, minHeight: 36)
+                .foregroundStyle(selected ? MusicEdition.accent(palette) : palette.secondary)
+                .background(selected ? MusicEdition.accent(palette).opacity(0.20) : Color.clear, in: Capsule())
+                .contentShape(Capsule())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(title + " visning")
+        .accessibilityAddTraits(selected ? .isSelected : [])
+    }
+
+    /// Rolig visning: KUN stort cover, titel/kunstner, tidslinje og
+    /// forrige/play-pause/næste. Ingen bølgeform, kø-valg, sovetimer,
+    /// sangtekst, køliste eller statusboble — alt det findes stadig
+    /// uændret i Fuld. Fast centreret kolonne uden rulning, så skærmen
+    /// står stille; coverets egne animationer følger som hidtil
+    /// reduceMotion/calmMotion.
+    @ViewBuilder private func calmPlayer(_ track: MusicTrack) -> some View {
+        VStack(spacing: 30) {
+            Spacer(minLength: 0)
+            artwork(track)
+            seekControls(track)
+            playbackControls(track, calm: true)
+            Spacer(minLength: 0)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .padding(.horizontal, FadedSpacing.edge)
+        .padding(.vertical, 12)
     }
 
     private func waveColor(_ index: Int) -> Color {
@@ -251,7 +315,7 @@ enum LocalAudioPeaks {
         }.font(.caption.monospacedDigit())
     }
 
-    private func playbackControls(_ track: MusicTrack) -> some View {
+    private func playbackControls(_ track: MusicTrack, calm: Bool = false) -> some View {
         HStack(spacing: 14) {
             Button { player.previous() } label: {
                 Label("Forrige", systemImage: "backward.end.fill").frame(minWidth: 44, minHeight: 44)
@@ -262,7 +326,11 @@ enum LocalAudioPeaks {
             Button { player.next() } label: {
                 Label("Næste", systemImage: "forward.end.fill").frame(minWidth: 44, minHeight: 44)
             }.disabled(player.index + 1 >= player.queue.count && !player.repeatAll && !player.repeatOne)
-            MusicFavoriteButton(track: track).font(.title2)
+            // Rolig visning viser kun de tre transportknapper;
+            // favoritten findes stadig i Fuld (standardparameteren).
+            if !calm {
+                MusicFavoriteButton(track: track).font(.title2)
+            }
         }.labelStyle(.iconOnly).buttonStyle(.plain).font(.title).frame(minHeight: 60)
     }
 
