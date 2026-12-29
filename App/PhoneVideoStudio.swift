@@ -466,7 +466,7 @@ import UniformTypeIdentifiers
                     }
                 } else {
                     AppDiagnostics.record(error)
-                    notice = error.localizedDescription
+                    notice = "Videoprøven kunne ikke gennemføres. " + error.localizedDescription
                 }
             }
         }
@@ -1441,7 +1441,7 @@ private enum PhoneReferencePhoto {
                 try await WanReferenceVideoProbe.importTransformer(url, to: PhoneVideoStudio.referenceProbeRoot)
             }
         case .failure(let error):
-            issue = error.localizedDescription
+            issue = "VACE-modellen kunne ikke importeres. " + error.localizedDescription
         }
     }
 
@@ -1468,7 +1468,7 @@ private enum PhoneReferencePhoto {
         setupTask = Task {
             defer { PhoneVideoModelActivity.finish(id); setupTask = nil; refreshModels() }
             do { try await work(id) }
-            catch { if !Task.isCancelled { issue = error.localizedDescription } }
+            catch { if !Task.isCancelled { issue = "Opsætningen kunne ikke gennemføres. " + error.localizedDescription } }
         }
     }
 

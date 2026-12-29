@@ -190,7 +190,7 @@ struct ArcadeView: View {
         .fileImporter(isPresented: $showImport, allowedContentTypes: [.data, .zip]) { result in
             switch result {
             case .success(let url): checkBeforeImport(url)
-            case .failure(let error): library.notice = error.localizedDescription
+            case .failure(let error): library.notice = "Spilfilen kunne ikke vælges. " + error.localizedDescription
             }
         }
         // Runde D (06D): dublet vises FØR importen sker, ikke bagefter.
@@ -639,7 +639,7 @@ struct ArcadeView: View {
                     } else {
                         await library.importGame(url)
                     }
-                } catch { library.notice = error.localizedDescription }
+                } catch { library.notice = "Spilfilen kunne ikke læses. " + error.localizedDescription }
             }
             return
         }

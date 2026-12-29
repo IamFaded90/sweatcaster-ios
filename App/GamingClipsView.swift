@@ -126,13 +126,13 @@ struct GamingClipsView: View {
             } catch is CancellationError {
                 return
             } catch {
-                library.notice = error.localizedDescription
+                library.notice = "Klippet kunne ikke importeres. " + error.localizedDescription
             }
         }
         .fileImporter(isPresented: $showFiles, allowedContentTypes: [.movie, .video]) { result in
             switch result {
             case .success(let url): Task { await library.importClip(url) }
-            case .failure(let error): library.notice = error.localizedDescription
+            case .failure(let error): library.notice = "Klippet kunne ikke vælges. " + error.localizedDescription
             }
         }
         .confirmationDialog("Slet klip fra FadedAI?", isPresented: Binding(

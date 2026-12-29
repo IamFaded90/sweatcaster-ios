@@ -921,7 +921,7 @@ private struct FilmShelfProgress: View {
                             // så den aldrig kan blokere eller vælte et gem.
                             Task { await enrichAfterSave(entryID: entryID, title: savedTitle, kind: savedKind, year: savedYear) }
                         }
-                        catch { self.error = error.localizedDescription }
+                        catch { self.error = "Posten kunne ikke gemmes. " + error.localizedDescription }
                     }.disabled(title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 }
             }
@@ -1163,7 +1163,7 @@ private struct FilmShelfProgress: View {
                 if item.reminderEpisode == next.id {
                     Button("Fjern påmindelse", role: .destructive) {
                         do { try store.update(id) { $0.reminderEpisode = nil }; store.cancel(item); error = nil }
-                        catch { self.error = error.localizedDescription }
+                        catch { self.error = "Påmindelsen kunne ikke fjernes. " + error.localizedDescription }
                     }
                 } else {
                     Button("Mind mig om næste udsendelse", systemImage: "bell") { askReminder = true }
@@ -1249,7 +1249,7 @@ private struct FilmShelfProgress: View {
 
     private func change(_ edit: (inout PhoneFilmLibrary.Entry) -> Void) {
         do { try store.update(id, edit); error = nil }
-        catch { self.error = error.localizedDescription }
+        catch { self.error = "Ændringen kunne ikke gemmes. " + error.localizedDescription }
     }
 
     private func perform(_ job: @escaping @MainActor () async throws -> Void) {
@@ -1258,7 +1258,7 @@ private struct FilmShelfProgress: View {
         working = Task {
             defer { working = nil }
             do { try await job() }
-            catch { if !Task.isCancelled { self.error = error.localizedDescription } }
+            catch { if !Task.isCancelled { self.error = "Handlingen kunne ikke gennemføres. " + error.localizedDescription } }
         }
     }
 }
