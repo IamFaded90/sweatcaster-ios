@@ -184,6 +184,7 @@ import SwiftUI
             Task { @MainActor in
                 await JobNotifications.shared.completed(kind: "song", server: server, id: id,
                                                         title: "Din sang er klar på PC’en")
+                FadedHaptics.success()
             }
         }
         if tracked != before { defaults.set(Array(tracked.suffix(100)), forKey: key) }

@@ -509,6 +509,7 @@ import MusicWorkbenchRuntime
         }
         await JobNotifications.shared.completed(kind: "song", server: "phone",
             id: job.id.uuidString, title: "Din sang er klar på iPhone")
+        FadedHaptics.success()
     }
 
     /// A local audio failure must never suggest that a remote chat job exists.

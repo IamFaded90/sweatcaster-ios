@@ -916,6 +916,7 @@ private struct FilmShelfProgress: View {
                         let savedYear = Int(entered)
                         do {
                             let entryID = try add(savedTitle, savedKind, savedYear, selectedPage)
+                            FadedHaptics.success()
                             dismiss()
                             // Berigelse kører først efter den almindelige gemning,
                             // så den aldrig kan blokere eller vælte et gem.

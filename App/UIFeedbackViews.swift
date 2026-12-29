@@ -99,3 +99,15 @@ struct RetryNotice: View {
         }
     }
 }
+
+/// Delt succes-haptik i samme ånd som billedstudiets `offlineSuccessHaptic`:
+/// én kort .success-vibration, når en handling er afsluttet med succes.
+/// Styres af den samme QoL-indstilling som studiet (til som standard),
+/// så ét sted slår vibration fra overalt.
+enum FadedHaptics {
+    static func success() {
+        let enabled = UserDefaults.standard.object(forKey: AppStorageKeys.qolHaptics) as? Bool ?? true
+        guard enabled else { return }
+        UINotificationFeedbackGenerator().notificationOccurred(.success)
+    }
+}

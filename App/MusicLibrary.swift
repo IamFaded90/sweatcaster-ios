@@ -267,6 +267,7 @@ import SwiftUI
             try? excluded.setResourceValues(values)
             saved.downloads.append(track)
             persist()
+            FadedHaptics.success()
         } catch is CancellationError { return }
         catch { if !Task.isCancelled { notice = "Sangen kunne ikke hentes. " + error.localizedDescription } }
     }
