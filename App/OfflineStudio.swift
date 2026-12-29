@@ -169,6 +169,9 @@ struct OfflineStudio: View {
     @State var loraPreviewRefresh = 0
     @AppStorage(AppStorageKeys.offlineStudioImageFavorites) var imageFavoritesData = Data()
     @AppStorage(AppStorageKeys.offlineStudioImageBatteryProtection) var imageBatteryProtection = true
+    /// Plan 11 (Billede F#18): automatisk oprydning af gamle ikke-favoritter.
+    /// Standard er slået FRA — sletning sker kun, når brugeren slår den til.
+    @AppStorage(AppStorageKeys.studioImagesAutoDeleteOld) var autoDeleteOldImages = false
     @State var studioSeed: UInt32?
     @State var basePhoto: PhotosPickerItem?
     @State var homeReferenceItem: PhotosPickerItem?

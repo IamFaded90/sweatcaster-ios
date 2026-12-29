@@ -386,6 +386,7 @@ extension OfflineStudio {
                     Button("Redigér", systemImage: "pencil") { editStudioImage(file) }
                     Button("Forstør til 4K", systemImage: "arrow.up.left.and.arrow.down.right") { upscaleImage(file) }
                     Button("Fjern baggrund", systemImage: "person.crop.rectangle.badge.minus") { removeImageBackground(file) }
+                    Button("Forbedr automatisk", systemImage: "wand.and.sparkles") { autoEnhanceImage(file) }
                 }
             } label: { Label("Billedværktøjer", systemImage: "wand.and.stars").frame(minHeight: 44) }
             .disabled(task != nil)

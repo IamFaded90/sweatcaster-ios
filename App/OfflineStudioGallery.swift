@@ -431,6 +431,10 @@ extension OfflineStudio {
     private var studioStorageSettings: some View {
         VStack(alignment: .leading, spacing: 14) {
             StudioRAMStatus()
+            if !privateSession {
+                Toggle("Slet gamle billeder automatisk", isOn: $autoDeleteOldImages)
+                FadedDetailText("Når galleriet åbnes, slettes billeder, der er over 30 dage gamle og ikke er markeret som favoritter. Favoritter slettes aldrig automatisk.")
+            }
             if privateSession {
                 FadedSecondaryButton("Ryd kun denne session", icon: "lock", role: .destructive) {
                     panicDeletesDownloads = false
@@ -501,12 +505,35 @@ extension OfflineStudio {
                 selectedGalleryImages.formIntersection(snapshot.files)
                 normalizeGalleryTag()
                 rebuildGalleryCache()
+                deleteOldNonFavoriteImagesIfEnabled()
             } catch {
                 guard !Task.isCancelled, galleryLoadID == ticket, sessionUnlocked else { return }
                 AppDiagnostics.record(error)
                 galleryError = "Galleriet kunne ikke åbnes. Lås telefonen op, og prøv igen."
             }
             return
+        }
+    }
+
+    /// Plan 11 (Billede F#18): oprydningsgennemgang efter en vellykket
+    /// galleriindlæsning. Kun når indstillingen er slået til (standard fra):
+    /// sletter billeder ældre end 30 dage, som ikke er favoritter. Billeder
+    /// med ukendt alder røres ikke. Sletning går gennem deleteImage, så
+    /// indeks, metadata og chat-referencer ryddes som ved manuel sletning.
+    func deleteOldNonFavoriteImagesIfEnabled() {
+        guard autoDeleteOldImages, !privateSession else { return }
+        let cutoff = Date().addingTimeInterval(-30 * 24 * 60 * 60)
+        let stale = galleryIndex.files.filter { file in
+            guard galleryIndex.details[file]?.favorite != true else { return false }
+            guard let created = galleryIndex.dates[file] ?? galleryIndex.modified[file] else { return false }
+            return created < cutoff
+        }
+        guard !stale.isEmpty else { return }
+        let before = Set(galleryIndex.files)
+        for file in stale { deleteImage(file) }
+        let removed = before.subtracting(galleryIndex.files).count
+        if removed > 0 {
+            status = "Oprydning: \(removed) gamle billeder, der ikke var favoritter, er slettet."
         }
     }
 

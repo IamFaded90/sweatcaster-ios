@@ -104,6 +104,7 @@ enum AppStorageKeys {
     static let spacesTheme = "spaces.theme"
     static let studioImagesAllowPCFallback = "studio.images.allowPCFallback"
     static let studioImagesAutoSavePhotos = "studio.images.autoSavePhotos"
+    static let studioImagesAutoDeleteOld = "studio.images.autoDeleteOldNonFavorites"
     static let studioImagesLoraLabels = "studio.images.loraLabels"
     static let teamActiveExpanded = "team.active.expanded"
     static let teamFavorites = "team.favorites"

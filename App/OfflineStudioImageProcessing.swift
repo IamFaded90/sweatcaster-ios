@@ -1241,6 +1241,62 @@ extension OfflineStudio {
         }
     }
 
+    /// Plan 11 (Billede F#27): ét-tryk auto-forbedring med Core Images egne
+    /// autoAdjustmentFilters. Resultatet gemmes som et NYT billede med
+    /// afledte metadata — originalen ændres aldrig, samme mønster som
+    /// baggrundsfjernelse og 4K-forstørrelse.
+    func autoEnhanceImage(_ source: URL) {
+        let isPrivate = privateSession
+        let sessionID = temporaryImagesID
+        let input = isPrivate ? privateImages[source] : nil
+        guard !isPrivate || input != nil else { return }
+        let folder = isPrivate ? privateImageFolder : historyFolder
+        let destination = imageDestination(in: folder)
+        let details = imageDetails(source)
+        run("Forbedrer billede…") {
+            let data: Data
+            if let input { data = input }
+            else { data = try LocalFileStore.readBytes(from: source, maximumBytes: 80_000_000) }
+            let result = try await Task.detached(priority: .userInitiated) {
+                try Self.renderAutoEnhanced(data: data)
+            }.value
+            try Task.checkCancellation()
+            if isPrivate {
+                guard isCurrentPrivateSession(sessionID) else { throw CancellationError() }
+                try storePrivateImage(result, for: destination)
+            } else {
+                try prepareImageFolder(folder)
+                try LocalFileStore.writeBytes(result, to: destination, within: folder)
+            }
+            storeImageDetails(details.derived(from: source, operation: "Auto-forbedret"), for: destination)
+            selectHistoryImage(destination)
+            status = isPrivate ? "Forbedret billede klar i sessionen." : "Forbedret billede klar og gemt som nyt billede."
+            offlineSuccessHaptic()
+        }
+    }
+
+    nonisolated private static func renderAutoEnhanced(data: Data) throws -> Data {
+        guard let input = CIImage(data: data, options: [.applyOrientationProperty: true]),
+              !input.extent.isEmpty,
+              let colorSpace = CGColorSpace(name: CGColorSpace.sRGB) else {
+            throw CocoaError(.fileReadCorruptFile)
+        }
+        var output = input
+        for filter in input.autoAdjustmentFilters() {
+            filter.setValue(output, forKey: kCIInputImageKey)
+            guard let next = filter.outputImage else { throw CocoaError(.fileWriteUnknown) }
+            output = next
+        }
+        return try autoreleasepool {
+            let context = CIContext(options: [.cacheIntermediates: false])
+            defer { context.clearCaches() }
+            guard let data = context.pngRepresentation(of: output, format: .RGBA8, colorSpace: colorSpace) else {
+                throw CocoaError(.fileWriteUnknown)
+            }
+            return data
+        }
+    }
+
     nonisolated private static func renderUpscale(from source: URL, data: Data?, to destination: URL?,
                                                   progress: @Sendable (Double) async -> Void) async throws -> Data? {
         try Task.checkCancellation()
