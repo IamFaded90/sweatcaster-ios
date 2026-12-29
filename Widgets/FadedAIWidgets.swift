@@ -276,6 +276,7 @@ private struct MusicIslandWidget: Widget {
     var body: some Widget {
         RenderingWidget()
         MusicIslandWidget()
+        FadedHomeWidget()
         AssistantDraftControl()
         FadedCameraControl()
     }
