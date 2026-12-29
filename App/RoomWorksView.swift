@@ -8,12 +8,12 @@ import UIKit
     @Published var editing: Set<String> = []
     @Published var notice: String?
     private let store = RoomWorks.Store()
-    func load(_ scene: String) { do { layouts[scene] = try store.load(scene) } catch { notice = error.localizedDescription } }
+    func load(_ scene: String) { do { layouts[scene] = try store.load(scene) } catch { notice = "Rummet kunne ikke indlæses. " + error.localizedDescription } }
     func change(_ scene: String, _ update: (inout RoomWorks.Layout) throws -> Void) {
         do {
             var layout = try store.load(scene); try update(&layout); try store.save(layout, scene: scene)
             layouts[scene] = layout; notice = nil
-        } catch { notice = error.localizedDescription }
+        } catch { notice = "Ændringen kunne ikke gemmes. " + error.localizedDescription }
     }
     func project(_ item: RoomWorks.Item) -> CreativeProject? {
         guard item.source.kind == .project, let id = UUID(uuidString: item.source.key) else { return nil }
