@@ -148,8 +148,8 @@ struct MuseStudioWave: View {
         case "ti2v_2_2": return "512 × 320 · 8 trin · Forsøg"
         case "ti2v_2_2_fastwan": return "768 × 448 · 3 trin"
         case "t2v_1.3B": return "768 × 448 · 24 trin"
-        case "ace_music_v1_flash": return "Q4 · Sprog og musikvalg bruges som tekstønsker."
-        case "ace_step_v1_5_turbo_lm_1_7b": return "8 trin · 1,7B sprogmodel"
+        case "ace_music_v1_flash": return "Q4 · Fast længde på 30 sek. · Sprog og musikvalg bruges som tekstønsker."
+        case "ace_step_v1_5_turbo_lm_1_7b": return "8 trin · 1,7B sprogmodel · Fast længde på 30 sek."
         default: return ""
         }
     }

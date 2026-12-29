@@ -354,7 +354,7 @@ import UIKit
             }
             let output = directory.appendingPathComponent("mix.wav")
             try await WorkbenchAudio.mix(files: inputs, gains: settings.gains, bass: Float(settings.bassDB),
-                warmth: Float(settings.warmthDB), reverb: 0, compress: settings.compression,
+                warmth: Float(settings.warmthDB), reverb: Float(settings.reverb), compress: settings.compression,
                 seconds: seconds, to: output) { value in
                     Task { @MainActor in
                         guard value.isFinite, (0...1).contains(value) else { return }

@@ -129,9 +129,19 @@ extension WorkbenchAudio {
             let low = ParametricEQ(mixer, centerFreq: 100, q: 0.7, gain: bass)
             let warm = ParametricEQ(low, centerFreq: 350, q: 0.6, gain: warmth)
             let compressor = Compressor(warm, threshold: compress ? -18 : 20, headRoom: 6, masterGain: 0)
-            // Keep the original timbre. No ambience node, including for old drafts
-            // that happened to store a non-zero reverb setting.
-            let limiter = PeakLimiter(compressor)
+            // A saved reverb amount above zero runs through AudioKit's Reverb
+            // node, which wraps AVAudioUnitReverb; dryWetMix is the same
+            // 0...0.35 fraction the settings model validates. Zero keeps the
+            // plain chain, so mixes without reverb render exactly as before.
+            let chain: Node
+            if reverb > 0 {
+                let ambience = Reverb(compressor)
+                ambience.dryWetMix = reverb
+                chain = ambience
+            } else {
+                chain = compressor
+            }
+            let limiter = PeakLimiter(chain)
             engine.output = limiter
             let av = engine.avEngine, outputFormat = format()
             defer { players.forEach { $0.stop() }; av.stop(); av.disableManualRenderingMode() }
