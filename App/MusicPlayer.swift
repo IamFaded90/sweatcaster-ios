@@ -117,10 +117,12 @@ import UIKit
                 catch { self.notice = "Musikstatus kunne ikke vises i Dynamic Island." }
             }
         }
+        WidgetSnapshotPublisher.publishMusic(player: self)
     }
 
     private init() {
         defer { refreshIsland(stop: true) }
+        WidgetMusicCommandReceiver.shared.install()
         if let saved = try? MusicPlaybackSnapshot.load() {
             queue = saved.queue; index = saved.index; position = saved.resumePosition
             if let order = saved.originalOrder {
@@ -882,7 +884,19 @@ import UIKit
             guard let self, self.nowPlayingArtworkID == id, self.current?.id == id else { return }
             self.nowPlayingArtwork = artwork
             self.updateNowPlaying()
+            WidgetSnapshotPublisher.publishMusic(player: self)
         }
+    }
+
+    /// Cover til hjemmeskærms-widgetten: kun det allerede hentede Now
+    /// Playing-billede for den aktuelle sang — aldrig en anden sangs.
+    /// WidgetSnapshotPublisher skriver det nedskaleret til den delte gruppe.
+    var widgetArtwork: (id: String, data: Data)? {
+        guard let track = current, nowPlayingArtworkID == track.id,
+              let artwork = nowPlayingArtwork,
+              let image = artwork.image(at: CGSize(width: 240, height: 240)),
+              let data = image.jpegData(compressionQuality: 0.7) else { return nil }
+        return (track.id, data)
     }
     private func configureCommands() {
         let center = MPRemoteCommandCenter.shared()

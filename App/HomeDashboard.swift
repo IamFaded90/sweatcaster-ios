@@ -1471,6 +1471,10 @@ extension Home {
             if model.needsPairing { enteredWithoutPC = true }
             showCreativeStudioShortcut = true
             showMoreDestinations = true
+        case OpenFadedAISongStudio.destination:
+            guard !privateStudioPresented else { return }
+            UserDefaults.standard.set(UUID().uuidString, forKey: "fadedai.songStudio.request")
+            selectSpace(.music)
         default: break
         }
     }

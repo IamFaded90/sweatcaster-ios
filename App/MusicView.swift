@@ -51,6 +51,8 @@ import CastBrowserFeature
     @State private var showPlayer = false
     @State private var showMix = false
     @State private var showSongs = false
+    // Widgettens "Ny sang" sætter denne nøgle via spacesShortcut-casen i Home.
+    @AppStorage("fadedai.songStudio.request") private var songStudioRequest = ""
     @State private var showStems = false
     @ScaledMetric(relativeTo: .caption) private var shortcutMinimum: CGFloat = 112
     @State private var showPlaylistName = false
@@ -142,6 +144,11 @@ import CastBrowserFeature
                 }
                 .sheet(isPresented: $showMix) { MusicMixView() }
                 .sheet(isPresented: $showSongs) { SongStudioView(api: api) }
+                .onChange(of: songStudioRequest) { _, value in
+                    guard !value.isEmpty else { return }
+                    songStudioRequest = ""
+                    showSongs = true
+                }
                 .sheet(isPresented: $showStems) { MusicWorkbenchView(onPhone: SongStudioSession.shared.onPhone) }
                 .onDisappear { search?.cancel(); searching = false }
         }.tint(MusicEdition.accent(palette))

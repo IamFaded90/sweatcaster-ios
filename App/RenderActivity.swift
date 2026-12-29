@@ -106,6 +106,7 @@ private struct SurfaceWork: Equatable {
                         videoWindow: model.jobsObservationWindow, codeWindow: model.codeJobsObservationWindow,
                         pairing: pairing, connected: model.connected, enabled: enabled, work: work,
                         background: phase == .background, figure: revision.figure)
+                    if enabled { WidgetSnapshotPublisher.publishStatus(model: model, agent: agent, session: session) }
                     // Long local operations can be indeterminate. Recheck only their in-memory
                     // state while visible. Remote status always requires a fresh observation.
                     guard phase == .active, let work, work.observedAt == nil else { return }
