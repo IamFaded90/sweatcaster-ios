@@ -121,6 +121,12 @@ struct HomeScreen: View {
         let featured = resumeItem?.item.id
         let remaining = model.recentCasts.filter { $0.id != featured && $0.video != active }
         let resumable = remaining.filter { model.savedCastPosition(for: $0.video) != nil }
+        if model.recentCasts.isEmpty {
+            // Tom historik får samme EmptyCard-mønster som favoritterne
+            // nedenfor i stedet for et tavst tomrum mellem hylderne.
+            EmptyCard(icon: "clock.arrow.circlepath", title: "Din historik starter her",
+                      message: "Film, du ser eller caster, vises her, så du kan fortsætte, hvor du slap.")
+        }
         historyShelf("Se videre", items: resumable)
         historyShelf("Senest på TV", items: remaining.filter { model.savedCastPosition(for: $0.video) == nil })
     }
@@ -827,6 +833,7 @@ struct RemoteScreen: View {
     @ObservedObject var model: CastAppModel
     @State private var filmPrompt: CastFilmCompanionPrompt?
     @State private var isLocked = false
+    @State private var showUnlockHint = false
 
     var body: some View {
         Group {
@@ -843,7 +850,7 @@ struct RemoteScreen: View {
                     HStack {
                         Spacer(minLength: 0)
                         if isLocked {
-                            Button { } label: {
+                            Button { showUnlockHint = true } label: {
                                 Label("Låst", systemImage: "lock.fill").frame(minHeight: 44)
                             }
                             .buttonStyle(.bordered)
@@ -971,6 +978,11 @@ struct RemoteScreen: View {
                 } else {
                     FilmCompanionView(model: model, initialPrompt: prompt).filmPresentation()
                 }
+            }
+            .alert("Betjening låst", isPresented: $showUnlockHint) {
+                Button("OK", role: .cancel) { }
+            } message: {
+                Text("Hold knappen nede for at låse op")
             }
         }
     }
