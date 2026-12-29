@@ -600,6 +600,8 @@ struct LibraryHeroView: View {
                 .padding(Style.space)
             }
             .clipShape(RoundedRectangle(cornerRadius: Style.radius))
+            .overlay { RoundedRectangle(cornerRadius: Style.radius).strokeBorder(.white.opacity(0.15)) }
+            .shadow(color: .black.opacity(0.28), radius: 10, y: 5)
         }
         .buttonStyle(.plain)
         .accessibilityLabel(hero.title.title)
@@ -644,7 +646,8 @@ struct LibraryPosterCard: View {
             VStack(alignment: .leading, spacing: 5) {
                 MediaArtwork(poster: title.posterURL)
                     .frame(width: 104, height: 156)
-                    .clipShape(RoundedRectangle(cornerRadius: 10))
+                    .clipShape(RoundedRectangle(cornerRadius: 12))
+                    .shadow(color: .black.opacity(0.25), radius: 6, y: 3)
                 Text(title.title)
                     .font(Style.meta.weight(.semibold)).foregroundStyle(Style.ink)
                     .lineLimit(2).frame(width: 104, alignment: .leading)

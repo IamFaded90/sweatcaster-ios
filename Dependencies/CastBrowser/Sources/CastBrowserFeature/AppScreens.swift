@@ -585,7 +585,7 @@ private struct RecentCastTile: View {
         Button(action: castAgain) {
             VStack(alignment: .leading, spacing: 5) {
                 ZStack(alignment: .bottomLeading) {
-                    RoundedRectangle(cornerRadius: 9).fill(Style.raised)
+                    FilmSurface(radius: 12)
                         .overlay {
                             Image(systemName: "play.tv").font(.title2).foregroundStyle(Style.muted)
                             if let url = item.video.verifiedPosterURL {
@@ -600,8 +600,8 @@ private struct RecentCastTile: View {
                     }
                 }
                 .frame(height: 94)
-                .clipShape(RoundedRectangle(cornerRadius: 9))
-                .overlay { RoundedRectangle(cornerRadius: 9).strokeBorder(Style.muted.opacity(0.26)) }
+                .clipShape(RoundedRectangle(cornerRadius: 12))
+                .shadow(color: .black.opacity(0.22), radius: 7, y: 3)
                 .accessibilityHidden(true)
                 Text(item.video.title).font(.subheadline.weight(.semibold))
                     .lineLimit(size.isAccessibilitySize ? nil : 2)
